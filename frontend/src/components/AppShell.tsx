@@ -13,11 +13,10 @@ export function AppShell() {
             </span>
             <span>
               <span className="block text-sm font-semibold tracking-tight">TimeTracker</span>
-              <span className="block text-xs text-slate-500">Activity dashboard</span>
             </span>
           </Link>
           <nav className="flex flex-wrap items-center gap-4 text-sm" aria-label="Main navigation">
-            <Link to="/">Activity</Link><Link to="/devices">Devices</Link><Link to="/admins">Administrators</Link>
+            <Link to="/">Team</Link><Link to="/devices">Link Device</Link><Link to="/admins">Admins</Link>
             <button onClick={clearSession} className="auth-secondary">Sign out</button>
           </nav>
         </div>
