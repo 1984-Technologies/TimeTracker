@@ -2,9 +2,10 @@
 * { box-sizing: border-box; }
 body { margin: 0; }
 main { max-width: 480px; padding: 22px; margin: auto; }
+main[data-state="registered"] { min-height: 100vh; display: flex; flex-direction: column; justify-content: center; }
 header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .brand { font-weight: 750; font-size: 20px; }
-.desktop, footer { color: #54665e; font-size: 12px; }
+.desktop { color: #54665e; font-size: 12px; }
 h1 { margin: 20px 0 8px; font-size: 25px; letter-spacing: -0.6px; }
 p { margin: 8px 0 18px; }
 #status { background: #e4ece7; padding: 10px 14px; border-radius: 10px; margin: 16px 0; }
@@ -23,6 +24,5 @@ button:focus-visible, textarea:focus-visible { outline: 3px solid #4389d2; outli
 textarea { width: 100%; resize: vertical; border: 1px solid #a7b7ae; background: white; color: inherit; border-radius: 6px; padding: 8px; font: 11px/1.4 monospace; }
 #retry { width: 100%; margin-top: 16px; }
 #feedback { color: #9a3412; font-size: 13px; margin-bottom: 8px; }
-footer { margin-top: 12px; }
 #feedback:empty { display: none; }
 [hidden] { display: none !important; }
