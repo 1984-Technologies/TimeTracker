@@ -5,8 +5,8 @@ let initialized = false;
 let previousStatus;
 const messages = {
   checking: () => "Checking registration…",
-  unregistered: () => "Waiting for administrator approval. Checking every 5 seconds.",
-  registered: () => "Registered and authenticated. Activity collection is running.",
+  unregistered: () => "Waiting for administrator approval.",
+  registered: () => "Device successfully connected. You may now close this window.",
   connection_error: (state) => `Cannot check registration or sign in. Retrying in ${state.retry_seconds} seconds.`,
   stopping: () => "Stopping collection and sending queued events…",
   stopped: (state) => state.failed
@@ -30,16 +30,18 @@ async function refresh() {
       element("status").dataset.state = state.status;
       previousStatus = state.status;
     }
+    const connected = state.status === "registered";
+    element("main").dataset.state = state.status;
+    for (const id of ["desktop", "heading", "feedback"]) element(id).hidden = connected;
+    if (connected) element("feedback").textContent = "";
     const enrollmentVisible = ["checking", "unregistered", "connection_error"].includes(state.status);
     element("enrollment").hidden = !enrollmentVisible;
     element("intro").hidden = !enrollmentVisible;
     for (const id of ["open", "copy"]) element(id).disabled = !enrollmentVisible;
     element("retry").disabled = !["unregistered", "connection_error"].includes(state.status);
     element("retry").hidden = !enrollmentVisible;
-    element("privacy").textContent = state.status === "registered"
-      ? "Closing this window keeps TimeTracker running in the system tray. Choose Quit TimeTracker in the tray menu to stop collection and send queued events."
-      : "Collection starts only after approval and authentication. Closing this window hides it to the system tray; use the tray menu to reopen or quit.";
   } catch {
+    element("feedback").hidden = false;
     element("feedback").textContent = "Cannot read client status. Choose Quit TimeTracker in the tray menu, then restart.";
   }
   window.setTimeout(refresh, 500);
