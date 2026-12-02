@@ -21,8 +21,8 @@ function LoginPage() {
     finally { setBusy(false); }
   }
   return <main className="mx-auto max-w-md px-6 py-20">
-    <h1 className="text-3xl font-semibold">Sign in to TimeTracker</h1>
-    <p className="my-5 text-slate-500">Use an administrator account. Device registration links are preserved while you sign in.</p>
+    <header className="mb-10 text-4xl font-semibold tracking-tight text-accent">TimeTracker</header>
+    <h1 className="mb-6 text-3xl font-semibold">Sign In</h1>
     <form onSubmit={submit} className="space-y-4">
       <label className="block">Username<input name="username" autoComplete="username" required maxLength={200} className="auth-input" /></label>
       <label className="block">Password<input name="password" type="password" autoComplete="current-password" required maxLength={1024} className="auth-input" /></label>
