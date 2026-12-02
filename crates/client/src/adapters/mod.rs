@@ -11,6 +11,8 @@ pub use mouse_keyboard_activity::{DEFAULT_ACTIVITY_WINDOW_DURATION, MouseKeyboar
 
 #[cfg(target_os = "linux")]
 pub mod hyprland;
+#[cfg(target_os = "windows")]
+pub mod windows;
 
 #[cfg(target_os = "linux")]
 pub mod kde;
@@ -96,7 +98,12 @@ fn is_kde_wayland_session(
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(target_os = "windows")]
+pub fn default_adapters() -> Result<Vec<Box<dyn DesktopAdapter>>, crate::ClientError> {
+    Ok(windows::default_adapters())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 pub fn default_adapters() -> Result<Vec<Box<dyn DesktopAdapter>>, crate::ClientError> {
     Ok(Vec::new())
 }
