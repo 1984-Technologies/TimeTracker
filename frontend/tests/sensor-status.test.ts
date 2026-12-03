@@ -14,16 +14,16 @@ test("sensor grid renders all backend sensor types and falls back for newer type
   });
   test.after(() => vite.close());
   const { SensorStatusGrid } = await vite.ssrLoadModule("/src/components/SensorStatusGrid.tsx") as {
-    SensorStatusGrid: ComponentType<{ actions: UserAction[] }>;
+    SensorStatusGrid: ComponentType<{ actions: UserAction[]; compact?: boolean }>;
   };
-  const types: [ObservationType, string][] = [
+  const types: [string, string][] = [
     ["Idle", "Idle detection"], ["FocusedApplication", "Focused application"],
     ["Keyboard", "Keyboard"], ["MouseClick", "Mouse clicks"], ["MouseMove", "Mouse movement"],
     ["BrowserActivity", "Browser activity"], ["MouseKeyboardActivity", "Mouse and keyboard activity"],
   ];
   const actions: UserAction[] = types.map(([observation_type], index) => ({
     id: String(index), device_id: "device", occurred_at: "2026-11-28T10:00:00Z",
-    kind: { AdapterStatus: { adapter_id: `adapter-${index}`, observation_type, status: "Available" } },
+    kind: { AdapterStatus: { adapter_id: `adapter-${index}`, observation_type: observation_type as ObservationType, status: "Available" } },
   }));
   actions.push({
     id: "future", device_id: "device", occurred_at: "2026-11-28T10:00:00Z",
@@ -33,4 +33,22 @@ test("sensor grid renders all backend sensor types and falls back for newer type
   for (const [, label] of types) assert(html.includes(`aria-label="${label}: online"`), label);
   assert(html.includes('aria-label="FutureSensor: offline"'));
   assert(html.includes("Waiting for input"));
+
+  const otherDevice: UserAction = {
+    ...actions[0], id: "other", device_id: "other-device", occurred_at: "2026-11-28T11:00:00Z",
+    kind: { AdapterStatus: { adapter_id: "other-idle", observation_type: "Idle", status: { Unavailable: { reason: "Disconnected" } } } },
+  };
+  const allActions = [...actions, otherDevice];
+  const rows = renderToStaticMarkup(createElement("div", null,
+    ...["device", "other-device"].map(device => createElement(SensorStatusGrid, {
+      key: device, compact: true, actions: allActions.filter(action => action.device_id === device),
+    })),
+  ));
+  assert(rows.includes('aria-label="Idle detection: online"'));
+  assert(rows.includes('aria-label="Idle detection: offline"'));
+  assert(!rows.includes("Latest reported state"));
+  const tooltipIds = [...rows.matchAll(/id="([^"]+)" role="tooltip"/g)].map(match => match[1]);
+  assert(tooltipIds.length > 0);
+  assert.equal(new Set(tooltipIds).size, tooltipIds.length);
+
 });
