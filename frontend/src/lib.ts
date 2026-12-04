@@ -3,7 +3,7 @@ import type { AdapterStatus, UserActionKind } from "./types";
 export interface KindPresentation {
   label: string;
   detail: string;
-  tone: "green" | "amber" | "slate" | "red";
+  tone: "green" | "amber" | "slate" | "red" | "blue";
 }
 
 function adapterStatusLabel(status: AdapterStatus): string {
@@ -33,7 +33,7 @@ export function presentActionKind(kind: UserActionKind): KindPresentation {
     return {
       label: "Application changed",
       detail: focus.title ? `${focus.app_id} · ${focus.title}` : focus.app_id,
-      tone: "slate",
+      tone: "blue",
     };
   }
 

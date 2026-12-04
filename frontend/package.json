@@ -11,10 +11,12 @@
     "build": "tsc -b && vite build",
     "test": "tsx --test tests/*.test.ts",
     "typecheck": "tsc -b --pretty false",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:auth": "node --import tsx --test tests/auth.test.ts tests/mock.test.ts"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.90.2",
+    "jsqr": "^1.4.0",
     "lucide-react": "^0.545.0",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",
