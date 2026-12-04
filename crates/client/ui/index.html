@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TimeTracker registration</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main id="main">
+    <header><span class="brand">TimeTracker</span><span id="desktop" class="desktop">Desktop client</span></header>
+    <h1 id="heading">Connect this device</h1>
+    <p id="intro">Ask your admin to scan the QR-code or open the registration link and approve your device.</p>
+    <div id="status" role="status" aria-live="polite" aria-atomic="true">Checking registration…</div>
+    <section id="enrollment" aria-label="Device registration">
+      <div id="qr" role="img" aria-label="QR code for the device registration link"></div>
+      <label for="device">Device ID</label><output id="device"></output>
+      <label for="link">Registration link</label><textarea id="link" rows="3" readonly spellcheck="false"></textarea>
+      <div class="actions"><button id="open" disabled>Open link</button><button id="copy" class="secondary" disabled>Copy link</button></div>
+    </section>
+    <button id="retry" class="secondary" disabled>Check again</button>
+    <p id="feedback" role="alert"></p>
+  </main>
+</body>
+</html>
