@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "TimeTracker Browser",
+  "version": "0.1.0",
+  "description": "Send active-tab and browser-focus events to your paired local TimeTracker client.",
+  "permissions": ["tabs", "storage", "alarms"],
+  "incognito": "not_allowed",
+  "background": { "scripts": ["background.js"] },
+  "action": { "default_title": "Pair with TimeTracker" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "browser@timetracker.1984-technologies",
+      "strict_min_version": "128.0",
+      "data_collection_permissions": { "required": ["browsingActivity"] }
+    }
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src ws://127.0.0.1:*"
+  }
+}

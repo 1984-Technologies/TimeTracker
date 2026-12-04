@@ -10,6 +10,12 @@ Then run `cargo check --workspace --all-targets` and `cargo test --workspace`.
 
 The client reads the gRPC server address from `GRPC_SERVER_ADDR` (default: `localhost:50051`).
 
+The [browser extension](browser-extension/README.md) contains TypeScript collection
+and a local-client pairing UI, with development builds for Chromium and Firefox.
+Run `npm ci && npm run check` inside `browser-extension` to build and validate both.
+The local Rust browser listener and token actions are implemented separately in
+[#57](https://github.com/1984-Technologies/TimeTracker/issues/57).
+
 ## Roadmap
 ![roadmap of the project](assets/TimeTracker-Roadmap.jpg)
 
