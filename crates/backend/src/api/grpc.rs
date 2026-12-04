@@ -462,7 +462,7 @@ mod tests {
             })
         );
         let response = server
-            .upload_events(Request::new(UploadEventsRequest {
+            .upload_events(authenticated_request(UploadEventsRequest {
                 device_id: device_uuid.to_string(),
                 events: vec![event, valid_proto_event(heartbeat_uuid, device_uuid)],
             }))
