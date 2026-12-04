@@ -10,9 +10,6 @@ Then run `cargo check --workspace --all-targets` and `cargo test --workspace`.
 
 The client reads the gRPC server address from `GRPC_SERVER_ADDR` (default: `localhost:50051`).
 
-The per-connection browser adapter and its integration contract are described in
-[Browser sessions](docs/browser-sessions.md). The parent listener and pairing flow
-are tracked separately in [#57](https://github.com/1984-Technologies/TimeTracker/issues/57).
 
 ## Roadmap
 ![roadmap of the project](assets/TimeTracker-Roadmap.jpg)

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Pair browser · TimeTracker</title>
+    <link rel="stylesheet" href="options.css">
+    <script defer src="options.js"></script>
+  </head>
+  <body>
+    <main>
+      <header><span class="brand">TimeTracker / Browser</span><span class="local">Local connection</span></header>
+      <h1>Connect your browser.</h1>
+      <p class="intro">Pair this browser profile with the TimeTracker client running on your computer.</p>
+      <section class="connection" aria-label="Connection status" aria-live="polite">
+        <strong id="status" data-state="not_paired">Not paired</strong>
+        <p id="status-detail">Loading connection status…</p>
+      </section>
+      <section aria-labelledby="setup-title">
+        <h2 id="setup-title">First-time setup</h2>
+        <ol>
+          <li>Start the local Rust TimeTracker client with browser collection enabled.</li>
+          <li>Use its local browser-pairing generate/show/copy action to obtain a token.</li>
+          <li>Paste the token below, match the listener port, then save and connect.</li>
+        </ol>
+        <p class="hint">Use the dedicated browser-pairing token from your local client. This is separate from your account password or device credentials.</p>
+      </section>
+      <form id="pairing" novalidate>
+        <label for="token">Browser pairing token</label>
+        <div class="secret"><input id="token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="token-help error"><button id="reveal" type="button" aria-controls="token" aria-pressed="false">Show</button></div>
+        <p id="token-help" class="hint">43 characters. Stored only in this browser profile, never account sync.</p>
+        <label for="port">Local client port</label>
+        <input id="port" class="port" type="number" min="1" max="65535" step="1" value="50052" aria-describedby="port-help error">
+        <p id="port-help" class="hint">Connects to 127.0.0.1 on your computer. Default: 50052.</p>
+        <label class="checkbox"><input id="titles" type="checkbox"><span>Include active tab titles <small>Optional. Titles can contain personal information.</small></span></label>
+        <p id="error" role="alert"></p>
+        <div class="actions"><button class="primary" type="submit">Save and Connect</button><button id="retry" type="button" disabled>Retry connection</button><button id="forget" type="button" disabled>Forget token</button></div>
+        <p id="notice" role="status"></p>
+      </form>
+      <footer>
+        <h2>Changed your token?</h2>
+        <p>After regenerating the token in the client, paste the replacement here and choose <strong>Save and Connect</strong>. Your browser identity stays the same for this session.</p>
+        <p>Collection sends active-tab changes and browser focus changes. Tab titles are optional. Events missed while disconnected are discarded.</p>
+      </footer>
+    </main>
+  </body>
+</html>
