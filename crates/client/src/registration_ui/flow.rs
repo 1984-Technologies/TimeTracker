@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use crate::ClientError;
 use serde::Serialize;
 use std::time::Duration;

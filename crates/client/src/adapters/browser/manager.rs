@@ -7,25 +7,24 @@ use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use timetracker_model::{AdapterStatus, ObservationType};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, watch, Mutex};
+use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::{
-    accept_hdr_async,
+    WebSocketStream, accept_hdr_async_with_config,
     tungstenite::{
+        Message,
         handshake::server::{ErrorResponse, Request, Response},
         http::{Response as HttpResponse, StatusCode},
-        Message,
     },
-    WebSocketStream,
 };
 use tracing::{error, info, warn};
 
-use super::protocol::*;
-use super::session::BrowserSessionAdapter;
+use super::protocol::{PROTOCOL_VERSION, valid_source_id};
+use super::session::{BrowserSessionAdapter, MAX_MESSAGE_SIZE, websocket_config};
 use super::token::{get_or_create_token, verify_token};
 use crate::{
-    adapters::{AdapterOutput, DesktopAdapter},
     ClientError,
+    adapters::{AdapterOutput, DesktopAdapter},
 };
 
 pub struct BrowserAdapterManager {
@@ -57,9 +56,7 @@ impl BrowserAdapterManager {
                     .headers()
                     .get("Origin")
                     .and_then(|h| h.to_str().ok())
-                    .is_some_and(|origin_str| {
-                        allowed_origins.iter().any(|o| o == origin_str)
-                    });
+                    .is_some_and(|origin_str| allowed_origins.iter().any(|o| o == origin_str));
 
                 if !is_allowed {
                     let err_res = HttpResponse::builder()
@@ -77,87 +74,82 @@ impl BrowserAdapterManager {
             Ok(response)
         };
 
-        let mut ws_stream: WebSocketStream<TcpStream> = accept_hdr_async(stream, callback).await?;
+        let mut ws_stream: WebSocketStream<TcpStream> =
+            accept_hdr_async_with_config(stream, callback, Some(websocket_config())).await?;
 
-        // 1. Ожидаем hello в течение 5 секунд
         let hello_msg = tokio::time::timeout(Duration::from_secs(5), ws_stream.next()).await;
         let raw_text = match hello_msg {
-            Ok(Some(Ok(Message::Text(text)))) => text,
+            Ok(Some(Ok(Message::Text(text)))) => text.to_string(),
             _ => {
-                let err = OutgoingMessage::Error {
-                    v: PROTOCOL_VERSION,
-                    code: "handshake_timeout".into(),
-                    message: "Handshake timed out or invalid payload format".into(),
-                };
-                let _ = ws_stream
-                    .send(Message::Text(serde_json::to_string(&err)?.into()))
-                    .await;
+                let err = serde_json::json!({
+                    "v": PROTOCOL_VERSION,
+                    "type": "error",
+                    "code": "handshake_timeout",
+                    "message": "Handshake timed out or invalid payload format"
+                });
+                let _ = ws_stream.send(Message::Text(err.to_string().into())).await;
                 return Err("Handshake failed".into());
             }
         };
 
         if raw_text.len() > MAX_MESSAGE_SIZE {
-            return Err("Payload size exceeds 64 KiB limit".into());
+            return Err("Payload size exceeds maximum allowed size".into());
         }
 
-        // 2. Аутентификация по токену
-        let parsed: IncomingMessage = serde_json::from_str(&raw_text)?;
-        let (source_id, client_token) = match parsed {
-            IncomingMessage::Hello {
-                v,
-                source_id,
-                token,
-                ..
-            } if v == PROTOCOL_VERSION => (source_id, token),
-            _ => {
-                let err = OutgoingMessage::Error {
-                    v: PROTOCOL_VERSION,
-                    code: "invalid_protocol".into(),
-                    message: "Expected hello message v1".into(),
-                };
-                let _ = ws_stream
-                    .send(Message::Text(serde_json::to_string(&err)?.into()))
-                    .await;
-                return Err("Protocol version mismatch".into());
-            }
-        };
+        let val: serde_json::Value = serde_json::from_str(&raw_text)?;
+        let msg_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let v = val.get("v").and_then(|v| v.as_u64()).map(|v| v as u32);
+        let source_id = val
+            .get("source_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let client_token = val.get("token").and_then(|v| v.as_str()).unwrap_or("");
 
-        if !verify_token(&expected_token, &client_token) {
-            let err = OutgoingMessage::Error {
-                v: PROTOCOL_VERSION,
-                code: "invalid_token".into(),
-                message: "Pairing token is missing or invalid.".into(),
-            };
-            let _ = ws_stream
-                .send(Message::Text(serde_json::to_string(&err)?.into()))
-                .await;
+        if msg_type != "hello" || v != Some(PROTOCOL_VERSION) || !valid_source_id(&source_id) {
+            let err = serde_json::json!({
+                "v": PROTOCOL_VERSION,
+                "type": "error",
+                "code": "invalid_protocol",
+                "message": "Expected valid hello message v1"
+            });
+            let _ = ws_stream.send(Message::Text(err.to_string().into())).await;
+            return Err("Protocol version or payload mismatch".into());
+        }
+
+        if !verify_token(&expected_token, client_token) {
+            let err = serde_json::json!({
+                "v": PROTOCOL_VERSION,
+                "type": "error",
+                "code": "invalid_token",
+                "message": "Pairing token is missing or invalid."
+            });
+            let _ = ws_stream.send(Message::Text(err.to_string().into())).await;
             ws_stream.close(None).await?;
             return Err("Invalid token".into());
         }
 
-        // 3. Отправляем ready
-        let ready = OutgoingMessage::Ready {
-            v: PROTOCOL_VERSION,
-        };
+        let ready = serde_json::json!({
+            "v": PROTOCOL_VERSION,
+            "type": "ready"
+        });
         ws_stream
-            .send(Message::Text(serde_json::to_string(&ready)?.into()))
+            .send(Message::Text(ready.to_string().into()))
             .await?;
 
-        // 4. Передаем готовый аутентифицированный сокет в BrowserSessionAdapter (#58)
         let session_source_id = source_id.clone();
         let session_sessions = Arc::clone(&sessions);
+        let (_session_shutdown_tx, session_shutdown_rx) = watch::channel(false);
 
         let mut session_adapter = BrowserSessionAdapter::new(source_id.clone(), ws_stream);
-        let (_session_shutdown_tx, session_shutdown_rx) = watch::channel(false);
 
         let session_task = tokio::spawn(async move {
             if let Err(e) = session_adapter.run(output, session_shutdown_rx).await {
-                warn!("Session {session_source_id} terminated with error: {e}");
+                warn!("Session {session_source_id} ended with error: {e}");
             }
             session_sessions.lock().await.remove(&session_source_id);
         });
 
-        // 5. Заменяем старую сессию для того же source_id
         {
             let mut lock = sessions.lock().await;
             if let Some(old_task) = lock.insert(source_id.clone(), session_task) {
@@ -200,8 +192,8 @@ impl DesktopAdapter for BrowserAdapterManager {
 
         info!("BrowserAdapterManager listening on ws://{}", self.bind_addr);
 
-        let pairing_token = get_or_create_token()
-            .map_err(|e| format!("Failed to retrieve pairing token: {e}"))?;
+        let pairing_token =
+            get_or_create_token().map_err(|e| format!("Failed to retrieve pairing token: {e}"))?;
 
         loop {
             tokio::select! {
@@ -238,5 +230,28 @@ impl DesktopAdapter for BrowserAdapterManager {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    #[tokio::test]
+    async fn probe_returns_available_for_loopback() {
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 50052);
+        let manager = BrowserAdapterManager::new(addr, vec![]);
+        assert!(matches!(manager.probe().await, AdapterStatus::Available));
+    }
+
+    #[tokio::test]
+    async fn probe_returns_unavailable_for_non_loopback() {
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10)), 50052);
+        let manager = BrowserAdapterManager::new(addr, vec![]);
+        assert!(matches!(
+            manager.probe().await,
+            AdapterStatus::Unavailable { .. }
+        ));
     }
 }

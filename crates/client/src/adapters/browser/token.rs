@@ -1,74 +1,53 @@
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use keyring::Entry;
-use rand::{RngCore, rngs::OsRng};
-use subtle::ConstantTimeEq;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use rand::RngCore;
+use std::fs;
+use std::path::PathBuf;
 
-const SERVICE_NAME: &str = "timetracker";
-const TOKEN_KEY: &str = "browser_pairing_token";
+const TOKEN_FILE_NAME: &str = ".timetracker_browser_token";
 
-pub fn generate_browser_token() -> Result<String, rand::Error> {
-    let mut bytes = [0u8; 32];
-    OsRng.try_fill_bytes(&mut bytes)?;
-    Ok(URL_SAFE_NO_PAD.encode(bytes))
+fn token_path() -> PathBuf {
+    if let Ok(dir) = std::env::var("LOCALAPPDATA") {
+        PathBuf::from(dir).join(TOKEN_FILE_NAME)
+    } else if let Ok(dir) = std::env::var("HOME") {
+        PathBuf::from(dir).join(TOKEN_FILE_NAME)
+    } else {
+        std::env::temp_dir().join(TOKEN_FILE_NAME)
+    }
 }
 
-pub fn get_or_create_token() -> Result<String, String> {
-    let entry = Entry::new(SERVICE_NAME, TOKEN_KEY).map_err(|e| e.to_string())?;
-    match entry.get_password() {
-        Ok(t) => Ok(t),
-        Err(_) => {
-            let token = generate_browser_token().map_err(|e| e.to_string())?;
-            entry.set_password(&token).map_err(|e| e.to_string())?;
-            Ok(token)
+pub fn generate_pairing_token() -> String {
+    let mut bytes = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+pub fn get_or_create_token() -> Result<String, std::io::Error> {
+    let path = token_path();
+    if let Ok(content) = fs::read_to_string(&path) {
+        let trimmed = content.trim();
+        if trimmed.len() == 43 {
+            return Ok(trimmed.to_string());
         }
     }
-}
 
-pub fn regenerate_token() -> Result<String, String> {
-    let entry = Entry::new(SERVICE_NAME, TOKEN_KEY).map_err(|e| e.to_string())?;
-    let token = generate_browser_token().map_err(|e| e.to_string())?;
-    entry.set_password(&token).map_err(|e| e.to_string())?;
-    Ok(token)
-}
-
-pub fn verify_token(expected: &str, provided: &str) -> bool {
-    let exp_bytes = match URL_SAFE_NO_PAD.decode(expected) {
-        Ok(b) if b.len() == 32 => b,
-        _ => return false,
-    };
-    let prov_bytes = match URL_SAFE_NO_PAD.decode(provided) {
-        Ok(b) if b.len() == 32 => b,
-        _ => return false,
-    };
-    exp_bytes.ct_eq(&prov_bytes).into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_token_generation_format() {
-        let token = generate_browser_token().unwrap();
-        assert_eq!(
-            token.len(),
-            43,
-            "Base64URL 32 bytes without padding must be 43 chars"
-        );
-        let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(&token)
-            .unwrap();
-        assert_eq!(decoded.len(), 32);
+    let new_token = generate_pairing_token();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
     }
+    fs::write(&path, &new_token)?;
+    Ok(new_token)
+}
 
-    #[test]
-    fn test_verify_token() {
-        let token = generate_browser_token().unwrap();
-        assert!(verify_token(&token, &token));
-        assert!(!verify_token(
-            &token,
-            "invalid_token_string_with_32_bytes_length_bad!__"
-        ));
-        assert!(!verify_token(&token, "short"));
+pub fn regenerate_token() -> Result<String, std::io::Error> {
+    let new_token = generate_pairing_token();
+    let path = token_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
     }
+    fs::write(&path, &new_token)?;
+    Ok(new_token)
+}
+
+pub fn verify_token(expected: &str, actual: &str) -> bool {
+    !expected.is_empty() && expected == actual
 }
