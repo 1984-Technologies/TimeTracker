@@ -18,16 +18,18 @@ futures-util = { version = "0.3", features = ["sink"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
 rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
 sha2 = "0.10"
+subtle = "2.5"
 time.workspace = true
 timetracker-model = { path = "../model" }
 timetracker-proto = { path = "../proto" }
 tokio = { workspace = true, features = ["signal", "net", "io-util"] }
 tokio-tungstenite = "0.28"
 tonic.workspace = true
+tracing = "0.1"
 uuid.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 url = "2"
 tauri = { version = "2", optional = true }
 qrcode = { version = "0.14", default-features = false, features = ["svg"], optional = true }
@@ -53,7 +55,6 @@ rdev = "0.5"
 tray-icon = { version = "0.25", default-features = false, features = ["ksni"], optional = true }
 input = "0.10"
 libc = "0.2"
-tokio = { workspace = true, features = ["net", "io-util"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
