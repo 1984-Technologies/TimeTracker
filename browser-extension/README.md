@@ -30,16 +30,14 @@ Firefox's manifest declares `browsingActivity` transmission for its data consent
 
 ## Pair with the local client
 
-1. Start the Rust client's browser listener. Its default endpoint is
-   `ws://127.0.0.1:50052/browser-events`. Configure its extension-origin allowlist
-   for this installed extension's actual `chrome-extension://…` or `moz-extension://…`
-   origin; development IDs can differ between machines/profiles.
-2. Use the client's **local browser-pairing generate/show/copy action** from
-   [#57](https://github.com/1984-Technologies/TimeTracker/issues/57) to obtain the
-   dedicated token. These Rust actions and the listener are separate work: the
-   interface branch currently contains placeholders, so there is no working Rust
-   pairing command to invoke yet. An account login or device-upload secret is not
-   a browser-pairing token.
+1. Start the Rust desktop client and approve its device in the dashboard. Once
+   registered, it starts `ws://127.0.0.1:50052/browser-events`. Override the loopback
+   address/port with `TIMETRACKER_BROWSER_ADDR` if necessary. Only browser extension
+   origins are accepted; optionally restrict them further with the comma-separated
+   `TIMETRACKER_BROWSER_ORIGINS` list of exact origins.
+2. In the client window, use **Copy token** under **Connect your browser**. **Show
+   token** reveals it for manual copying. This dedicated local pairing token is
+   separate from your account password and device-upload credentials.
 3. Paste the token in the extension's options. It must be canonical unpadded
    Base64URL for exactly 32 bytes (43 characters). Surrounding paste whitespace is
    trimmed. Match any listener port override and choose **Save and Connect**.

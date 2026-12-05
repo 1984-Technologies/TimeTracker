@@ -37,6 +37,23 @@ export function presentActionKind(kind: UserActionKind): KindPresentation {
     };
   }
 
+  if ("ActiveBrowserTabChanged" in kind || "ActiveBrowserTabTitleChanged" in kind) {
+    const changed = "ActiveBrowserTabChanged" in kind;
+    const tab = changed ? kind.ActiveBrowserTabChanged : kind.ActiveBrowserTabTitleChanged;
+    return {
+      label: changed ? "Browser tab changed" : "Browser title changed",
+      detail: `${tab.title ?? `Tab ${tab.tab_id}`} · Window ${tab.window_id} · ${tab.source_id}`,
+      tone: "blue",
+    };
+  }
+  if ("BrowserWindowFocusChanged" in kind) {
+    const focus = kind.BrowserWindowFocusChanged;
+    return {
+      label: focus.focused ? "Browser focused" : "Browser unfocused",
+      detail: `${focus.window_id === null ? "No focused browser window" : `Window ${focus.window_id}`} · ${focus.source_id}`,
+      tone: "blue",
+    };
+  }
   const adapter = kind.AdapterStatus;
   return {
     label: "Adapter status",

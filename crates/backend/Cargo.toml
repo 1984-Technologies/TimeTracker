@@ -26,9 +26,6 @@ tower-http = { version = "0.6", features = ["cors", "trace"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
-[build-dependencies]
-tonic-build = { version = "0.12.3", features = ["prost"] }
-
 [dev-dependencies]
 timetracker-client = { path = "../client" }
 tokio-stream = { version = "0.1", features = ["net"] }

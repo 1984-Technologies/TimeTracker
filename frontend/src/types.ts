@@ -16,6 +16,13 @@ export type AdapterStatus =
   | "Available"
   | { Unavailable: { reason: string } };
 
+export interface BrowserTabAction {
+  source_id: string;
+  window_id: number;
+  tab_id: number;
+  title: string | null;
+}
+
 export type UserActionKind =
   | "CollectorStarted"
   | "CollectorStopped"
@@ -27,6 +34,9 @@ export type UserActionKind =
         title: string | null;
       };
     }
+  | { ActiveBrowserTabChanged: BrowserTabAction }
+  | { ActiveBrowserTabTitleChanged: BrowserTabAction }
+  | { BrowserWindowFocusChanged: { source_id: string; window_id: number | null; focused: boolean } }
   | {
       AdapterStatus: {
         adapter_id: string;

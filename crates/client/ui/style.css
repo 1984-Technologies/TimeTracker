@@ -26,3 +26,10 @@ textarea { width: 100%; resize: vertical; border: 1px solid #a7b7ae; background:
 #feedback { color: #9a3412; font-size: 13px; margin-bottom: 8px; }
 #feedback:empty { display: none; }
 [hidden] { display: none !important; }
+
+h2 { font-size: 19px; margin: 16px 0 8px; }
+#browser-pairing { border-top: 1px solid #a7b7ae; padding-top: 8px; }
+#browser-pairing p { font-size: 13px; }
+#browser-token { width: 100%; padding: 8px; border: 1px solid #a7b7ae; border-radius: 6px; font: 12px monospace; }
+#reset-token, #quit { margin-top: 14px; width: 100%; }
+input:focus-visible { outline: 3px solid #4389d2; outline-offset: 3px; }

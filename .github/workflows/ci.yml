@@ -2,11 +2,11 @@ name: CI & Release
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "demo" ]
     tags:
       - "v*.*.*"
   pull_request:
-    branches: [ "main" ]
+    branches: [ "main", "demo" ]
 
 env:
   CARGO_TERM_COLOR: always
@@ -54,7 +54,7 @@ jobs:
       - name: PostgreSQL Integration Tests
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:${{ job.services.postgres.ports[5432] }}/timetracker_test
-        run: cargo test -p timetracker-backend --test postgres -- --ignored
+        run: cargo test --locked -p timetracker-backend --test postgres --test auth -- --include-ignored
 
       - name: Clippy Linter
         run: cargo clippy --all-targets --all-features -- -D warnings

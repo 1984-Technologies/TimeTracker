@@ -109,3 +109,19 @@ test("application activity is split into normalized 15-minute buckets and exclud
   assert.ok(Math.abs(Number(chart.buckets[1][codeSeries.key]) - 71.4286) < 0.01);
   assert.ok(Math.abs(Number(chart.buckets[1][browserSeries.key]) - 28.5714) < 0.01);
 });
+
+
+test("browser activity remains filterable and renders optional titles and lost focus", async () => {
+  const { presentActionKind } = await import("../src/lib");
+  const tab = { source_id: "profile/session", window_id: 3, tab_id: 17, title: null };
+  const kinds: UserActionKind[] = [
+    { ActiveBrowserTabChanged: tab },
+    { ActiveBrowserTabTitleChanged: { ...tab, title: "Documentation" } },
+    { BrowserWindowFocusChanged: { source_id: tab.source_id, window_id: null, focused: false } },
+  ];
+  assert.deepEqual(kinds.map(actionKindName), ["ActiveBrowserTabChanged", "ActiveBrowserTabTitleChanged", "BrowserWindowFocusChanged"]);
+  assert.match(presentActionKind(kinds[0]).detail, /Tab 17/);
+  assert.match(presentActionKind(kinds[1]).detail, /Documentation/);
+  assert.equal(presentActionKind(kinds[2]).label, "Browser unfocused");
+  assert.match(presentActionKind(kinds[2]).detail, /No focused browser window/);
+});

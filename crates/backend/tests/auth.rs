@@ -422,6 +422,55 @@ async fn approval_login_authenticated_upload_and_activity_work_together() {
     .await
     .1;
     assert_ne!(page["items"][0]["id"], second["items"][0]["id"]);
+    // Browser protocol events use the same device authentication and persistence path.
+    use timetracker_client::adapters::browser::protocol::{Incoming, decode};
+    let source = "11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    let mut browser_events = Vec::new();
+    for event in [
+        json!({"kind":"active_tab_changed","window_id":3,"tab_id":17}),
+        json!({"kind":"active_tab_title_changed","window_id":3,"tab_id":17,"title":"Documentation"}),
+        json!({"kind":"window_focus_changed","window_id":null,"focused":false}),
+    ] {
+        let message = json!({"v":1,"type":"event","source_id":source,"occurred_at_ms":(now.unix_timestamp_nanos()/1_000_000) as i64,"event":event});
+        let Incoming::Observation(observation) = decode(&message.to_string(), source).unwrap()
+        else {
+            panic!("expected browser observation")
+        };
+        browser_events.push(Event {
+            id: EventId(Uuid::new_v4()),
+            device_id,
+            occurred_at: observation.occurred_at,
+            kind: EventKind::Observation(observation.kind),
+        });
+    }
+    assert_eq!(
+        uploader
+            .send_authenticated(&client_auth, &browser_events)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+    for event in &browser_events {
+        let persisted: Value =
+            sqlx::query_scalar("SELECT payload FROM events WHERE device_id=$1 AND id=$2")
+                .bind(device_id.0)
+                .bind(event.id.0)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(persisted, serde_json::to_value(event).unwrap());
+    }
+    let (status, actions) = call(
+        &app,
+        "GET",
+        &path.replace("limit=1", "limit=10"),
+        Some(token),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(actions["total"], 5);
     let (status, admin) = call(
         &app,
         "POST",

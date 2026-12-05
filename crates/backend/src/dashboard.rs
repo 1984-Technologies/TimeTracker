@@ -45,6 +45,23 @@ pub enum UserActionKind {
         app_id: String,
         title: Option<String>,
     },
+    ActiveBrowserTabChanged {
+        source_id: String,
+        window_id: i64,
+        tab_id: i64,
+        title: Option<String>,
+    },
+    ActiveBrowserTabTitleChanged {
+        source_id: String,
+        window_id: i64,
+        tab_id: i64,
+        title: Option<String>,
+    },
+    BrowserWindowFocusChanged {
+        source_id: String,
+        window_id: Option<i64>,
+        focused: bool,
+    },
     AdapterStatus {
         adapter_id: String,
         observation_type: ObservationType,

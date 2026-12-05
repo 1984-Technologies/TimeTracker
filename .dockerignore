@@ -1,0 +1,10 @@
+.git
+.env
+.env.*
+**/target
+**/node_modules
+**/dist
+**/gen
+**/generated
+**/.timetracker_browser_token
+**/browser-token

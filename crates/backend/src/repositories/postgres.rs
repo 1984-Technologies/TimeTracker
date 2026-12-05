@@ -266,6 +266,37 @@ fn action(event: &Event) -> Option<UserAction> {
                 title: title.clone(),
             }
         }
+        EventKind::Observation(ObservationKind::ActiveBrowserTabChanged {
+            source_id,
+            window_id,
+            tab_id,
+            title,
+        }) => UserActionKind::ActiveBrowserTabChanged {
+            source_id: source_id.clone(),
+            window_id: *window_id,
+            tab_id: *tab_id,
+            title: title.clone(),
+        },
+        EventKind::Observation(ObservationKind::ActiveBrowserTabTitleChanged {
+            source_id,
+            window_id,
+            tab_id,
+            title,
+        }) => UserActionKind::ActiveBrowserTabTitleChanged {
+            source_id: source_id.clone(),
+            window_id: *window_id,
+            tab_id: *tab_id,
+            title: title.clone(),
+        },
+        EventKind::Observation(ObservationKind::BrowserWindowFocusChanged {
+            source_id,
+            window_id,
+            focused,
+        }) => UserActionKind::BrowserWindowFocusChanged {
+            source_id: source_id.clone(),
+            window_id: *window_id,
+            focused: *focused,
+        },
         EventKind::AdapterStatus {
             adapter_id,
             observation_type,

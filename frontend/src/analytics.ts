@@ -6,6 +6,9 @@ export const eventKindOptions = [
   { value: "Heartbeat", label: "Heartbeat" },
   { value: "IdleChanged", label: "Idle state changed" },
   { value: "FocusedApplicationChanged", label: "Application changed" },
+  { value: "ActiveBrowserTabChanged", label: "Browser tab changed" },
+  { value: "ActiveBrowserTabTitleChanged", label: "Browser title changed" },
+  { value: "BrowserWindowFocusChanged", label: "Browser focus changed" },
   { value: "AdapterStatus", label: "Adapter status" },
 ] as const;
 
@@ -15,6 +18,9 @@ export function actionKindName(kind: UserActionKind): EventKindName {
   if (typeof kind === "string") return kind;
   if ("IdleChanged" in kind) return "IdleChanged";
   if ("FocusedApplicationChanged" in kind) return "FocusedApplicationChanged";
+  if ("ActiveBrowserTabChanged" in kind) return "ActiveBrowserTabChanged";
+  if ("ActiveBrowserTabTitleChanged" in kind) return "ActiveBrowserTabTitleChanged";
+  if ("BrowserWindowFocusChanged" in kind) return "BrowserWindowFocusChanged";
   return "AdapterStatus";
 }
 
