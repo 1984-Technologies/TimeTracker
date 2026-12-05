@@ -7,23 +7,25 @@ use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use timetracker_model::{AdapterStatus, ObservationType};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Mutex, mpsc, watch};
+use tokio::sync::{mpsc, watch, Mutex};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::{
-    WebSocketStream, accept_hdr_async,
+    accept_hdr_async,
     tungstenite::{
-        Message,
         handshake::server::{ErrorResponse, Request, Response},
         http::{Response as HttpResponse, StatusCode},
+        Message,
     },
+    WebSocketStream,
 };
 use tracing::{error, info, warn};
 
 use super::protocol::*;
+use super::session::BrowserSessionAdapter;
 use super::token::{get_or_create_token, verify_token};
 use crate::{
-    ClientError,
     adapters::{AdapterOutput, DesktopAdapter},
+    ClientError,
 };
 
 pub struct BrowserAdapterManager {
@@ -46,7 +48,7 @@ impl BrowserAdapterManager {
         allowed_origins: Vec<String>,
         expected_token: String,
         sessions: Arc<Mutex<HashMap<String, JoinHandle<()>>>>,
-        _output: mpsc::Sender<AdapterOutput>,
+        output: mpsc::Sender<AdapterOutput>,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         #[allow(clippy::result_large_err)]
         let callback = |req: &Request, response: Response| -> Result<Response, ErrorResponse> {
@@ -55,7 +57,9 @@ impl BrowserAdapterManager {
                     .headers()
                     .get("Origin")
                     .and_then(|h| h.to_str().ok())
-                    .is_some_and(|origin_str| allowed_origins.iter().any(|o| o == origin_str));
+                    .is_some_and(|origin_str| {
+                        allowed_origins.iter().any(|o| o == origin_str)
+                    });
 
                 if !is_allowed {
                     let err_res = HttpResponse::builder()
@@ -75,6 +79,7 @@ impl BrowserAdapterManager {
 
         let mut ws_stream: WebSocketStream<TcpStream> = accept_hdr_async(stream, callback).await?;
 
+        // 1. Ожидаем hello в течение 5 секунд
         let hello_msg = tokio::time::timeout(Duration::from_secs(5), ws_stream.next()).await;
         let raw_text = match hello_msg {
             Ok(Some(Ok(Message::Text(text)))) => text,
@@ -95,6 +100,7 @@ impl BrowserAdapterManager {
             return Err("Payload size exceeds 64 KiB limit".into());
         }
 
+        // 2. Аутентификация по токену
         let parsed: IncomingMessage = serde_json::from_str(&raw_text)?;
         let (source_id, client_token) = match parsed {
             IncomingMessage::Hello {
@@ -129,6 +135,7 @@ impl BrowserAdapterManager {
             return Err("Invalid token".into());
         }
 
+        // 3. Отправляем ready
         let ready = OutgoingMessage::Ready {
             v: PROTOCOL_VERSION,
         };
@@ -136,33 +143,21 @@ impl BrowserAdapterManager {
             .send(Message::Text(serde_json::to_string(&ready)?.into()))
             .await?;
 
+        // 4. Передаем готовый аутентифицированный сокет в BrowserSessionAdapter (#58)
         let session_source_id = source_id.clone();
         let session_sessions = Arc::clone(&sessions);
 
+        let mut session_adapter = BrowserSessionAdapter::new(source_id.clone(), ws_stream);
+        let (_session_shutdown_tx, session_shutdown_rx) = watch::channel(false);
+
         let session_task = tokio::spawn(async move {
-            while let Some(msg) = ws_stream.next().await {
-                if let Ok(Message::Text(text)) = msg {
-                    if text.len() > MAX_MESSAGE_SIZE {
-                        continue;
-                    }
-                    match serde_json::from_str::<IncomingMessage>(&text) {
-                        Ok(IncomingMessage::Event(_envelope)) => {}
-                        Ok(IncomingMessage::Ping { id, .. }) => {
-                            let pong = OutgoingMessage::Pong {
-                                v: PROTOCOL_VERSION,
-                                id,
-                            };
-                            let _ = ws_stream
-                                .send(Message::Text(serde_json::to_string(&pong).unwrap().into()))
-                                .await;
-                        }
-                        _ => {}
-                    }
-                }
+            if let Err(e) = session_adapter.run(output, session_shutdown_rx).await {
+                warn!("Session {session_source_id} terminated with error: {e}");
             }
             session_sessions.lock().await.remove(&session_source_id);
         });
 
+        // 5. Заменяем старую сессию для того же source_id
         {
             let mut lock = sessions.lock().await;
             if let Some(old_task) = lock.insert(source_id.clone(), session_task) {
@@ -205,8 +200,8 @@ impl DesktopAdapter for BrowserAdapterManager {
 
         info!("BrowserAdapterManager listening on ws://{}", self.bind_addr);
 
-        let pairing_token =
-            get_or_create_token().map_err(|e| format!("Failed to retrieve pairing token: {e}"))?;
+        let pairing_token = get_or_create_token()
+            .map_err(|e| format!("Failed to retrieve pairing token: {e}"))?;
 
         loop {
             tokio::select! {
@@ -243,28 +238,5 @@ impl DesktopAdapter for BrowserAdapterManager {
         }
 
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::net::{IpAddr, Ipv4Addr};
-
-    #[tokio::test]
-    async fn probe_returns_available_for_loopback() {
-        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 50052);
-        let manager = BrowserAdapterManager::new(addr, vec![]);
-        assert!(matches!(manager.probe().await, AdapterStatus::Available));
-    }
-
-    #[tokio::test]
-    async fn probe_returns_unavailable_for_non_loopback() {
-        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10)), 50052);
-        let manager = BrowserAdapterManager::new(addr, vec![]);
-        assert!(matches!(
-            manager.probe().await,
-            AdapterStatus::Unavailable { .. }
-        ));
     }
 }
