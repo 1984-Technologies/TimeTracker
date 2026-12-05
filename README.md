@@ -10,6 +10,7 @@ Then run `cargo check --workspace --all-targets` and `cargo test --workspace`.
 
 The client reads the gRPC server address from `GRPC_SERVER_ADDR` (default: `localhost:50051`).
 
+
 ## Roadmap
 ![roadmap of the project](assets/TimeTracker-Roadmap.jpg)
 
