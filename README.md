@@ -20,6 +20,8 @@ The backend service is configured via environment variables:
 | Variable | Description | Example |
 | :--- | :--- | :--- |
 | `DATABASE_URL` | PostgreSQL connection string | `postgres://postgres:postgres@localhost:5432/timetracker` |
+| `JWT_SECRET` | Required unpadded base64url secret containing at least 32 random bytes | Generate as shown below |
+| `DASHBOARD_ORIGIN` | Allowed HTTP(S) dashboard origin | `http://localhost:5173` (default) |
 | `GRPC_BIND_ADDR` | Socket address for gRPC Metrics Server | `0.0.0.0:50051` (or `127.0.0.1:50051`) |
 | `HTTP_BIND_ADDR` | Socket address for HTTP Dashboard API | `0.0.0.0:8080` (or `127.0.0.1:8080`) |
 
@@ -64,3 +66,13 @@ Run client:
 ```sh
 cargo run -p timetracker-client --features desktop-ui
 ```
+Generate and export the signing secret before starting the backend:
+
+```sh
+export JWT_SECRET="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+```
+
+Admin and device logins return 15-minute bearer tokens. Management and activity reads require
+an admin token; uploads require a device token matching the batch and every event's device ID.
+Use HTTPS in production. Compose also requires `JWT_SECRET`; when using sudo, pass
+`--preserve-env=JWT_SECRET` so Compose can read it.
