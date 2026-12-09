@@ -6,12 +6,12 @@ let previousStatus;
 const messages = {
   checking: () => "Checking registration…",
   unregistered: () => "Waiting for administrator approval.",
-  registered: () => "Device successfully connected. You may now close this window.",
+  registered: (state) => state.tray_available ? "Device connected. Closing this window keeps collection running in the tray." : "Device connected. Keep this window open while collecting; closing it quits TimeTracker.",
   connection_error: (state) => `Cannot check registration or sign in. Retrying in ${state.retry_seconds} seconds.`,
   stopping: () => "Stopping collection and sending queued events…",
   stopped: (state) => state.failed
-    ? "The client stopped with an error. Choose Quit TimeTracker in the tray menu, then restart to try again."
-    : "Collection stopped. Choose Quit TimeTracker in the tray menu to exit.",
+    ? "The client stopped with an error. Quit TimeTracker, then restart to try again."
+    : "Collection stopped. Quit TimeTracker to exit.",
 };
 
 async function refresh() {
@@ -32,8 +32,13 @@ async function refresh() {
     }
     const connected = state.status === "registered";
     element("main").dataset.state = state.status;
-    for (const id of ["desktop", "heading", "feedback"]) element(id).hidden = connected;
-    if (connected) element("feedback").textContent = "";
+    for (const id of ["desktop", "heading"]) element(id).hidden = connected;
+    element("browser-listener-status").textContent = connected
+      ? "Browser collection is enabled. Paste the token into the extension to connect."
+      : ["stopping", "stopped"].includes(state.status)
+        ? "Collection is stopped. Restart the client to connect your browser."
+        : "You can copy the token now. The browser listener starts after device approval.";
+    element("browser-endpoint").textContent = state.browser_endpoint;
     const enrollmentVisible = ["checking", "unregistered", "connection_error"].includes(state.status);
     element("enrollment").hidden = !enrollmentVisible;
     element("intro").hidden = !enrollmentVisible;
@@ -42,7 +47,7 @@ async function refresh() {
     element("retry").hidden = !enrollmentVisible;
   } catch {
     element("feedback").hidden = false;
-    element("feedback").textContent = "Cannot read client status. Choose Quit TimeTracker in the tray menu, then restart.";
+    element("feedback").textContent = "Cannot read client status. Quit TimeTracker, then restart.";
   }
   window.setTimeout(refresh, 500);
 }
@@ -65,3 +70,37 @@ for (const [id, command, message] of [
   });
 }
 refresh();
+
+element("show-token").addEventListener("click", async () => {
+  try {
+    const input = element("browser-token");
+    if (input.type === "text") {
+      input.type = "password";
+      input.value = "";
+      element("show-token").textContent = "Show token";
+    } else {
+      input.value = await invoke("show_browser_pairing_token");
+      input.type = "text";
+      element("show-token").textContent = "Hide token";
+    }
+  } catch { element("feedback").textContent = "Could not read the pairing token."; }
+});
+for (const [id, command, message] of [
+  ["copy-token", "copy_browser_pairing_token", "Browser pairing token copied."],
+  ["reset-token", "regenerate_browser_pairing_token", "Token replaced. Copy the new token into each browser extension."],
+  ["quit", "quit_client", "Stopping TimeTracker…"],
+]) {
+  element(id).addEventListener("click", async () => {
+    element(id).disabled = true;
+    try {
+      await invoke(command);
+      if (id === "reset-token") {
+        element("browser-token").value = "";
+        element("browser-token").type = "password";
+        element("show-token").textContent = "Show token";
+      }
+      element("feedback").textContent = message;
+    } catch (error) { element("feedback").textContent = String(error); }
+    finally { element(id).disabled = false; }
+  });
+}

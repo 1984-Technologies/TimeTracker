@@ -6,9 +6,14 @@ interface for a `tokio_tungstenite::WebSocketStream<S>`, where `S` is a Tokio
 `browser.session` and its observation type is `BrowserActivity`.
 
 This implements [#58](https://github.com/1984-Technologies/TimeTracker/issues/58).
-The parent `BrowserAdapterManager` remains an interface stub pending
-[#57](https://github.com/1984-Technologies/TimeTracker/issues/57); this change alone
-does not start a listener or expose a pairing command.
+The parent `BrowserAdapterManager` owns the loopback listener and all connection
+and session tasks. The desktop client starts it after device registration and
+provides show/copy/replace pairing actions in its window. The default listener is
+`127.0.0.1:50052`; `TIMETRACKER_BROWSER_ADDR` can override it. A token replacement
+cancels both live sessions and pending authentication before accepting the new token.
+Only extension origins are allowed; `TIMETRACKER_BROWSER_ORIGINS` can restrict them
+to an exact comma-separated list. At most 64 connections are admitted, and both
+HTTP upgrade and hello stages have five-second timeouts.
 
 ## Manager handoff
 
