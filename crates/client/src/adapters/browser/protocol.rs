@@ -3,11 +3,13 @@ use time::OffsetDateTime;
 use timetracker_model::{Observation, ObservationKind};
 use uuid::Uuid;
 
+pub const PROTOCOL_VERSION: u32 = 1;
+
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum Message {
+pub enum Message {
     Event {
         v: u8,
         source_id: String,
@@ -31,7 +33,7 @@ pub(super) enum Message {
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum BrowserEvent {
+pub enum BrowserEvent {
     #[serde(rename = "active_tab_changed")]
     ActiveTab {
         window_id: i64,
@@ -51,14 +53,14 @@ pub(super) enum BrowserEvent {
     },
 }
 
-pub(super) enum Incoming {
+pub enum Incoming {
     Observation(Observation),
     Ping(String),
     Pong(String),
     PeerError,
 }
 
-pub(super) fn valid_source_id(source_id: &str) -> bool {
+pub fn valid_source_id(source_id: &str) -> bool {
     let Some((profile, session)) = source_id.split_once('/') else {
         return false;
     };
@@ -67,7 +69,7 @@ pub(super) fn valid_source_id(source_id: &str) -> bool {
         .all(|id| id.len() == 36 && Uuid::try_parse(id).is_ok())
 }
 
-pub(super) fn decode(text: &str, authenticated_source: &str) -> Result<Incoming, &'static str> {
+pub fn decode(text: &str, authenticated_source: &str) -> Result<Incoming, &'static str> {
     let message: Message =
         serde_json::from_str(text).map_err(|_| "Invalid browser message shape.")?;
     let version = match &message {
@@ -167,7 +169,7 @@ mod tests {
 
     use super::*;
 
-    pub(super) const SOURCE: &str =
+    pub const SOURCE: &str =
         "11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
 
     fn envelope(event: Value) -> Value {

@@ -20,7 +20,18 @@
       <div class="actions"><button id="open" disabled>Open link</button><button id="copy" class="secondary" disabled>Copy link</button></div>
     </section>
     <button id="retry" class="secondary" disabled>Check again</button>
+    <section id="browser-pairing" aria-label="Browser extension pairing">
+      <h2>Connect your browser</h2>
+      <p>Install the TimeTracker extension and paste this local pairing token into its settings. Each browser uses the same token.</p>
+      <p id="browser-listener-status" role="status">The browser listener starts after device approval.</p>
+      <label for="browser-endpoint">Local listener</label><output id="browser-endpoint"></output>
+      <label for="browser-token">Pairing token</label><input id="browser-token" type="password" readonly autocomplete="off" spellcheck="false">
+      <div class="actions"><button id="show-token" class="secondary">Show token</button><button id="copy-token">Copy token</button></div>
+      <button id="reset-token" class="secondary">Replace token and disconnect browsers</button>
+      <p>Replacing the token revokes existing browser connections. Paste the new token into each extension to reconnect.</p>
+    </section>
     <p id="feedback" role="alert"></p>
+    <button id="quit" class="secondary">Quit TimeTracker</button>
   </main>
 </body>
 </html>
