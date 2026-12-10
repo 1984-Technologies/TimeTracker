@@ -459,7 +459,8 @@ impl crate::analytics::TelemetrySource for PostgresTelemetrySource {
         start: OffsetDateTime,
         end: OffsetDateTime,
     ) -> Result<Vec<crate::analytics::TelemetryEvent>, crate::analytics::AnalyticsError> {
-        let map_db_err = |err: sqlx::Error| crate::analytics::AnalyticsError::Source(err.to_string());
+        let map_db_err =
+            |err: sqlx::Error| crate::analytics::AnalyticsError::Source(err.to_string());
 
         // 1. Загружаем последние значимые события состояния до `start` (исключая частые бакеты ввода)
         let mut preceding: Vec<Event> = sqlx::query_scalar::<_, Json<Event>>(
@@ -474,14 +475,14 @@ impl crate::analytics::TelemetrySource for PostgresTelemetrySource {
              ORDER BY occurred_at DESC, id DESC \
              LIMIT 20",
         )
-            .bind(user_id.0)
-            .bind(start)
-            .fetch_all(&self.0)
-            .await
-            .map_err(map_db_err)?
-            .into_iter()
-            .map(|Json(event)| event)
-            .collect();
+        .bind(user_id.0)
+        .bind(start)
+        .fetch_all(&self.0)
+        .await
+        .map_err(map_db_err)?
+        .into_iter()
+        .map(|Json(event)| event)
+        .collect();
 
         preceding.reverse();
 
@@ -491,18 +492,18 @@ impl crate::analytics::TelemetrySource for PostgresTelemetrySource {
              WHERE user_id = $1 AND occurred_at >= $2 AND occurred_at <= $3 \
              ORDER BY occurred_at ASC, id ASC",
         )
-            .bind(user_id.0)
-            .bind(start)
-            .bind(end)
-            .fetch_all(&self.0)
-            .await
-            .map_err(map_db_err)?
-            .into_iter()
-            .map(|Json(event)| event)
-            .collect();
+        .bind(user_id.0)
+        .bind(start)
+        .bind(end)
+        .fetch_all(&self.0)
+        .await
+        .map_err(map_db_err)?
+        .into_iter()
+        .map(|Json(event)| event)
+        .collect();
 
-        use std::collections::HashMap;
         use crate::analytics::{InputBucket, TelemetryEvent, TelemetryKind};
+        use std::collections::HashMap;
 
         #[derive(Default)]
         struct RawBucketAcc {
@@ -517,32 +518,32 @@ impl crate::analytics::TelemetrySource for PostgresTelemetrySource {
         for event in preceding.into_iter().chain(in_range) {
             match &event.kind {
                 EventKind::Observation(ObservationKind::KeyboardButtonPressed { .. })
-                if event.occurred_at >= start =>
-                    {
-                        let bucket_start = event.occurred_at.unix_timestamp().div_euclid(10) * 10;
-                        raw_buckets
-                            .entry((event.device_id, bucket_start))
-                            .or_default()
-                            .keypress_count += 1;
-                    }
+                    if event.occurred_at >= start =>
+                {
+                    let bucket_start = event.occurred_at.unix_timestamp().div_euclid(10) * 10;
+                    raw_buckets
+                        .entry((event.device_id, bucket_start))
+                        .or_default()
+                        .keypress_count += 1;
+                }
                 EventKind::Observation(ObservationKind::MouseClicked { .. })
-                if event.occurred_at >= start =>
-                    {
-                        let bucket_start = event.occurred_at.unix_timestamp().div_euclid(10) * 10;
-                        raw_buckets
-                            .entry((event.device_id, bucket_start))
-                            .or_default()
-                            .mouse_click_count += 1;
-                    }
+                    if event.occurred_at >= start =>
+                {
+                    let bucket_start = event.occurred_at.unix_timestamp().div_euclid(10) * 10;
+                    raw_buckets
+                        .entry((event.device_id, bucket_start))
+                        .or_default()
+                        .mouse_click_count += 1;
+                }
                 EventKind::Observation(ObservationKind::MouseMoved { .. })
-                if event.occurred_at >= start =>
-                    {
-                        let bucket_start = event.occurred_at.unix_timestamp().div_euclid(10) * 10;
-                        raw_buckets
-                            .entry((event.device_id, bucket_start))
-                            .or_default()
-                            .mouse_move_count += 1;
-                    }
+                    if event.occurred_at >= start =>
+                {
+                    let bucket_start = event.occurred_at.unix_timestamp().div_euclid(10) * 10;
+                    raw_buckets
+                        .entry((event.device_id, bucket_start))
+                        .or_default()
+                        .mouse_move_count += 1;
+                }
                 _ => {
                     if let Some(mapped) = map_event_to_telemetry(event) {
                         telemetry.push(mapped);

@@ -152,10 +152,7 @@ mod tests {
             .map(|adapter| adapter.observation_type())
             .collect();
         use timetracker_model::ObservationType::*;
-        assert_eq!(
-            types,
-            [FocusedApplication, Idle, MouseKeyboardActivity]
-        );
+        assert_eq!(types, [FocusedApplication, Idle, MouseKeyboardActivity]);
         for mut adapter in adapters {
             assert!(ids.insert(adapter.id()));
             let (output, _receiver) = mpsc::channel(1);

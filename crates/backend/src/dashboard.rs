@@ -1,10 +1,10 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use crate::analytics::{AnalyticsEngine, AnalyticsError, AnalyticsReport};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use timetracker_model::{AdapterStatus, DeviceId, EventId, ObservationType, UserId};
-use crate::analytics::{AnalyticsEngine, AnalyticsError, AnalyticsReport};
 
 use crate::{
     BackendError,

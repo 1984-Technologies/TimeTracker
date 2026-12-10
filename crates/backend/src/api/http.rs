@@ -380,7 +380,6 @@ mod tests {
                 .with_analytics(analytics),
         )
     }
-    
 
     #[tokio::test]
     async fn shutdown_respects_initial_true_value() {

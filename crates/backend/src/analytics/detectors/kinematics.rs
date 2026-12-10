@@ -46,8 +46,7 @@ impl AuthenticityDetector for FittsKinematicDetector {
         for start_idx in 0..=samples.len().saturating_sub(win_len) {
             let window = &samples[start_idx..start_idx + win_len];
             let win_start = window.first().unwrap().0.occurred_at;
-            let win_end =
-                window.last().unwrap().0.occurred_at + window.last().unwrap().0.duration;
+            let win_end = window.last().unwrap().0.occurred_at + window.last().unwrap().0.duration;
             let n = window.len() as f64;
 
             let mean_asymmetry = window

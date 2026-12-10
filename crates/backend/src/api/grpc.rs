@@ -154,15 +154,17 @@ fn convert_proto_event(
                 mouse_click_count: summary.mouse_click_count,
                 mouse_move_count: summary.mouse_move_count,
                 window_duration_ms: summary.window_duration_ms,
-                kinematics: summary.kinematics.map(|k| timetracker_model::KinematicSummary {
-                    trajectory_count: k.trajectory_count,
-                    mean_throughput_mbps: k.mean_throughput_mbps,
-                    throughput_variance_mbps2: k.throughput_variance_mbps2,
-                    mean_velocity_asymmetry_bps: k.mean_velocity_asymmetry_bps,
-                    mean_straightness_ratio_bps: k.mean_straightness_ratio_bps,
-                    mean_pre_click_hover_ms: k.mean_pre_click_hover_ms,
-                    approach_angle_alignment_bps: k.approach_angle_alignment_bps,
-                }),
+                kinematics: summary
+                    .kinematics
+                    .map(|k| timetracker_model::KinematicSummary {
+                        trajectory_count: k.trajectory_count,
+                        mean_throughput_mbps: k.mean_throughput_mbps,
+                        throughput_variance_mbps2: k.throughput_variance_mbps2,
+                        mean_velocity_asymmetry_bps: k.mean_velocity_asymmetry_bps,
+                        mean_straightness_ratio_bps: k.mean_straightness_ratio_bps,
+                        mean_pre_click_hover_ms: k.mean_pre_click_hover_ms,
+                        approach_angle_alignment_bps: k.approach_angle_alignment_bps,
+                    }),
             })
         }
         event_message::Kind::AdapterStatus(status_msg) => convert_adapter_status(status_msg)?,

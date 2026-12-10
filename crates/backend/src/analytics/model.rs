@@ -32,10 +32,7 @@ pub enum TelemetryKind {
         domain: Option<String>,
     },
     /// Фокус окна браузера.
-    BrowserFocus {
-        source_id: String,
-        focused: bool,
-    },
+    BrowserFocus { source_id: String, focused: bool },
     /// Агрегированный срез ввода за окно (по умолчанию 10 секунд).
     InputSummary(InputBucket),
 }
@@ -100,9 +97,7 @@ pub struct ActivitySegment {
 
 impl ActivitySegment {
     pub fn duration(&self) -> Duration {
-        (self.end - self.start)
-            .try_into()
-            .unwrap_or(Duration::ZERO)
+        (self.end - self.start).try_into().unwrap_or(Duration::ZERO)
     }
 }
 

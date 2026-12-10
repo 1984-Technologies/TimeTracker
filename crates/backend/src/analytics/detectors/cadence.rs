@@ -95,9 +95,7 @@ impl BucketCadenceDetector {
         let mouse_only: Vec<&InputBucket> = buckets
             .iter()
             .copied()
-            .filter(|b| {
-                b.mouse_move_count > 0 && b.keypress_count == 0 && b.mouse_click_count == 0
-            })
+            .filter(|b| b.mouse_move_count > 0 && b.keypress_count == 0 && b.mouse_click_count == 0)
             .collect();
 
         if mouse_only.len() < self.min_jiggler_pulses {
@@ -256,7 +254,12 @@ mod tests {
             .expect("verdict must be produced");
 
         assert!(verdict.human_confidence < 0.7);
-        assert!(verdict.flags.iter().any(|f| f.code == "periodic_mouse_jiggler"));
+        assert!(
+            verdict
+                .flags
+                .iter()
+                .any(|f| f.code == "periodic_mouse_jiggler")
+        );
     }
 
     #[test]
@@ -278,7 +281,12 @@ mod tests {
             .expect("verdict must be produced");
 
         assert!(verdict.human_confidence < 0.4);
-        assert!(verdict.flags.iter().any(|f| f.code == "uniform_synthetic_motion"));
+        assert!(
+            verdict
+                .flags
+                .iter()
+                .any(|f| f.code == "uniform_synthetic_motion")
+        );
     }
 
     #[test]

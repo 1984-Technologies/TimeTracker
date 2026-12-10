@@ -74,7 +74,9 @@ impl ActivityWindow {
             ObservationKind::MouseClicked { x, y, .. } => {
                 self.mouse_click_count = self.mouse_click_count.saturating_add(1);
                 let click_pos = match (x, y) {
-                    (Some(cx), Some(cy)) => Some((f64::from(*cx), f64::from(*cy), observation.occurred_at)),
+                    (Some(cx), Some(cy)) => {
+                        Some((f64::from(*cx), f64::from(*cy), observation.occurred_at))
+                    }
                     _ => None,
                 };
                 self.flush_stroke(click_pos);
@@ -159,7 +161,12 @@ impl ActivityWindow {
         }
 
         let n = count as f64;
-        let mean_tp = self.trajectories.iter().map(|t| t.throughput_bps).sum::<f64>() / n;
+        let mean_tp = self
+            .trajectories
+            .iter()
+            .map(|t| t.throughput_bps)
+            .sum::<f64>()
+            / n;
         let var_tp = self
             .trajectories
             .iter()
@@ -246,8 +253,8 @@ fn analyze_stroke(
         let dt = (pair[1].t - pair[0].t).as_seconds_f64().max(0.001);
         seg_speeds.push(seg_dist / dt);
 
-        let mid_t = ((pair[0].t - first.t).as_seconds_f64() + (pair[1].t - first.t).as_seconds_f64())
-            * 0.5;
+        let mid_t =
+            ((pair[0].t - first.t).as_seconds_f64() + (pair[1].t - first.t).as_seconds_f64()) * 0.5;
         seg_mid_rel.push((mid_t / total_sec).clamp(0.0, 1.0));
     }
 
@@ -256,7 +263,11 @@ fn analyze_stroke(
     let mut best_speed = -1.0;
 
     for i in 0..seg_speeds.len() {
-        let prev = if i > 0 { seg_speeds[i - 1] } else { seg_speeds[i] };
+        let prev = if i > 0 {
+            seg_speeds[i - 1]
+        } else {
+            seg_speeds[i]
+        };
         let next = if i + 1 < seg_speeds.len() {
             seg_speeds[i + 1]
         } else {
@@ -319,8 +330,8 @@ fn analyze_stroke(
     let tail_dy = last.y - tail_anchor.y;
     let tail_len = hypot(tail_dx, tail_dy);
     let terminal_alignment = if tail_len > 0.1 {
-        let cos_sim = ((tail_dx * approach_unit.0 + tail_dy * approach_unit.1) / tail_len)
-            .clamp(-1.0, 1.0);
+        let cos_sim =
+            ((tail_dx * approach_unit.0 + tail_dy * approach_unit.1) / tail_len).clamp(-1.0, 1.0);
         0.5 * (cos_sim + 1.0)
     } else {
         0.5

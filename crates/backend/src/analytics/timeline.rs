@@ -102,8 +102,8 @@ fn is_browser_app(app_id: &str) -> bool {
         "librewolf",
         "zen",
     ]
-        .iter()
-        .any(|name| lower.contains(name))
+    .iter()
+    .any(|name| lower.contains(name))
 }
 
 /// Строит непрерывный таймлайн активности на интервале `[range_start, range_end]`.
@@ -236,8 +236,8 @@ fn flush_segment(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use uuid::Uuid;
     use timetracker_model::DeviceId;
+    use uuid::Uuid;
 
     struct StubClassifier;
 
@@ -356,9 +356,21 @@ mod tests {
 
         assert_eq!(segments.len(), 2);
         assert_eq!(
-            segments[0].context.as_ref().unwrap().browser_domain.as_deref(),
+            segments[0]
+                .context
+                .as_ref()
+                .unwrap()
+                .browser_domain
+                .as_deref(),
             Some("youtube.com")
         );
-        assert!(segments[1].context.as_ref().unwrap().browser_domain.is_none());
+        assert!(
+            segments[1]
+                .context
+                .as_ref()
+                .unwrap()
+                .browser_domain
+                .is_none()
+        );
     }
 }
