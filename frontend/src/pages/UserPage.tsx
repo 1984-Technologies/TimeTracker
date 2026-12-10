@@ -3,17 +3,19 @@ import {
   ArrowLeft,
   CalendarRange,
   ChevronDown,
+  Clock,
   Filter,
 } from "lucide-react";
 import { lazy, Suspense, useMemo, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
-import { getUserActions, getUsers } from "../api";
+import { getUserActions, getUserAnalytics, getUsers } from "../api";
 import {
   actionKindName,
   eventKindOptions,
   sortActionsNewestFirst,
   type EventKindName,
 } from "../analytics";
+import { AnalyticsOverview } from "../components/AnalyticsOverview";
 import { ErrorState, LoadingState } from "../components/Feedback";
 import { SensorStatusGrid } from "../components/SensorStatusGrid";
 import { formatDateTime, presentActionKind, toDateTimeLocal } from "../lib";
@@ -66,6 +68,12 @@ export function UserPage() {
     enabled: Boolean(userId),
   });
 
+  const analytics = useQuery({
+    queryKey: ["analytics", userId, appliedRange.start, appliedRange.end],
+    queryFn: ({ signal }) => getUserAnalytics(userId, appliedRange, signal),
+    enabled: Boolean(userId),
+  });
+
   const user = users.data?.find((candidate) => candidate.id === userId);
   const orderedActions = useMemo(
     () => sortActionsNewestFirst(actions.data ?? []),
@@ -93,6 +101,16 @@ export function UserPage() {
   function applyRange(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setRange(draftRange);
+  }
+
+  function jumpToNow() {
+    const now = toDateTimeLocal(new Date());
+    const next = {
+      start: draftRange.start <= now ? draftRange.start : now,
+      end: now,
+    };
+    setDraftRange(next);
+    setRange(next);
   }
 
   function toggleEventKind(kind: EventKindName) {
@@ -167,6 +185,24 @@ export function UserPage() {
         </form>
       </div>
 
+      <div className="flex items-center gap-2">
+        <button
+            type="button"
+            onClick={jumpToNow}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        >
+          <Clock className="size-4 text-slate-500" aria-hidden="true" />
+          Now
+        </button>
+        <button
+            type="submit"
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-ink px-4 py-2.5 text-sm font-medium text-white transition hover:bg-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        >
+          <CalendarRange className="size-4" aria-hidden="true" />
+          Apply
+        </button>
+      </div>
+
       {actions.isPending ? (
         <div className="overflow-hidden border-t border-black/10">
           <LoadingState label="Loading activity…" />
@@ -205,6 +241,17 @@ export function UserPage() {
             </ul>
             {devices.length === 0 && <p className="mt-2 text-sm text-slate-500">No devices in this time range</p>}
           </div>
+          {analytics.isPending ? (
+              <div className="mb-6 overflow-hidden border-t border-black/10">
+                <LoadingState label="Computing behavioral analytics…" />
+              </div>
+          ) : analytics.isError ? (
+              <div className="mb-6 overflow-hidden border-t border-black/10">
+                <ErrorState error={analytics.error} />
+              </div>
+          ) : (
+              <AnalyticsOverview report={analytics.data} />
+          )}
           <Suspense
             fallback={
               <div className="mb-6 overflow-hidden border-t border-black/10">

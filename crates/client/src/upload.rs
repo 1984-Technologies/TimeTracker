@@ -4,10 +4,10 @@ use timetracker_model::{AdapterStatus, DeviceId, Event, EventId, EventKind, Obse
 use timetracker_proto::metrics::{
     ActiveBrowserTabChangedMessage, ActiveBrowserTabTitleChangedMessage, AdapterStatusMessage,
     BrowserWindowFocusChangedMessage, EventMessage, FocusedApplicationChangedMessage,
-    KeyboardButtonPressedMessage, MouseClickedMessage, MouseKeyboardActivitySummaryMessage,
-    MouseMovedMessage, ObservationTypeProto, UploadEventsRequest, UploadEventsResponse,
-    adapter_status_message, client_metrics_uploader_client::ClientMetricsUploaderClient,
-    event_message,
+    KeyboardButtonPressedMessage, KinematicSummaryMessage, MouseClickedMessage,
+    MouseKeyboardActivitySummaryMessage, MouseMovedMessage, ObservationTypeProto,
+    UploadEventsRequest, UploadEventsResponse, adapter_status_message,
+    client_metrics_uploader_client::ClientMetricsUploaderClient, event_message,
 };
 
 use tonic::{
@@ -258,12 +258,22 @@ fn observation_to_proto(observation: &ObservationKind) -> event_message::Kind {
             mouse_click_count,
             mouse_move_count,
             window_duration_ms,
+            kinematics,
         } => {
             event_message::Kind::MouseKeyboardActivitySummary(MouseKeyboardActivitySummaryMessage {
                 keypress_count: *keypress_count,
                 mouse_click_count: *mouse_click_count,
                 mouse_move_count: *mouse_move_count,
                 window_duration_ms: *window_duration_ms,
+                kinematics: kinematics.map(|k| KinematicSummaryMessage {
+                    trajectory_count: k.trajectory_count,
+                    mean_throughput_mbps: k.mean_throughput_mbps,
+                    throughput_variance_mbps2: k.throughput_variance_mbps2,
+                    mean_velocity_asymmetry_bps: k.mean_velocity_asymmetry_bps,
+                    mean_straightness_ratio_bps: k.mean_straightness_ratio_bps,
+                    mean_pre_click_hover_ms: k.mean_pre_click_hover_ms,
+                    approach_angle_alignment_bps: k.approach_angle_alignment_bps,
+                }),
             })
         }
     }

@@ -78,11 +78,22 @@ message BrowserWindowFocusChangedMessage {
   bool focused = 3;
 }
 
+message KinematicSummaryMessage {
+  uint32 trajectory_count = 1;
+  uint32 mean_throughput_mbps = 2;
+  uint32 throughput_variance_mbps2 = 3;
+  uint32 mean_velocity_asymmetry_bps = 4;
+  uint32 mean_straightness_ratio_bps = 5;
+  uint32 mean_pre_click_hover_ms = 6;
+  uint32 approach_angle_alignment_bps = 7;
+}
+
 message MouseKeyboardActivitySummaryMessage {
   uint64 keypress_count = 1;
   uint64 mouse_click_count = 2;
   uint64 mouse_move_count = 3;
   uint64 window_duration_ms = 4;
+  optional KinematicSummaryMessage kinematics = 5;
 }
 
 message EventMessage {

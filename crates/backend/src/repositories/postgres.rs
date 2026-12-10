@@ -442,3 +442,207 @@ impl super::AdminAccountRepository for PostgresAdminAccountRepository {
         Ok(())
     }
 }
+
+pub struct PostgresTelemetrySource(pub PgPool);
+
+impl PostgresTelemetrySource {
+    pub fn new(pool: PgPool) -> Self {
+        Self(pool)
+    }
+}
+
+#[async_trait]
+impl crate::analytics::TelemetrySource for PostgresTelemetrySource {
+    async fn fetch_stream(
+        &self,
+        user_id: UserId,
+        start: OffsetDateTime,
+        end: OffsetDateTime,
+    ) -> Result<Vec<crate::analytics::TelemetryEvent>, crate::analytics::AnalyticsError> {
+        let map_db_err = |err: sqlx::Error| crate::analytics::AnalyticsError::Source(err.to_string());
+
+        // 1. Загружаем последние значимые события состояния до `start` (исключая частые бакеты ввода)
+        let mut preceding: Vec<Event> = sqlx::query_scalar::<_, Json<Event>>(
+            "SELECT payload FROM events \
+             WHERE user_id = $1 \
+               AND occurred_at < $2 \
+               AND NOT (payload->'kind' ? 'AdapterStatus') \
+               AND NOT (payload->'kind'->'Observation' ? 'MouseKeyboardActivitySummary') \
+               AND NOT (payload->'kind'->'Observation' ? 'MouseMoved') \
+               AND NOT (payload->'kind'->'Observation' ? 'MouseClicked') \
+               AND NOT (payload->'kind'->'Observation' ? 'KeyboardButtonPressed') \
+             ORDER BY occurred_at DESC, id DESC \
+             LIMIT 20",
+        )
+            .bind(user_id.0)
+            .bind(start)
+            .fetch_all(&self.0)
+            .await
+            .map_err(map_db_err)?
+            .into_iter()
+            .map(|Json(event)| event)
+            .collect();
+
+        preceding.reverse();
+
+        // 2. Загружаем все события внутри целевого окна [start, end]
+        let in_range: Vec<Event> = sqlx::query_scalar::<_, Json<Event>>(
+            "SELECT payload FROM events \
+             WHERE user_id = $1 AND occurred_at >= $2 AND occurred_at <= $3 \
+             ORDER BY occurred_at ASC, id ASC",
+        )
+            .bind(user_id.0)
+            .bind(start)
+            .bind(end)
+            .fetch_all(&self.0)
+            .await
+            .map_err(map_db_err)?
+            .into_iter()
+            .map(|Json(event)| event)
+            .collect();
+
+        use std::collections::HashMap;
+        use crate::analytics::{InputBucket, TelemetryEvent, TelemetryKind};
+
+        #[derive(Default)]
+        struct RawBucketAcc {
+            keypress_count: u64,
+            mouse_click_count: u64,
+            mouse_move_count: u64,
+        }
+
+        let mut raw_buckets: HashMap<(DeviceId, i64), RawBucketAcc> = HashMap::new();
+        let mut telemetry = Vec::new();
+
+        for event in preceding.into_iter().chain(in_range) {
+            match &event.kind {
+                EventKind::Observation(ObservationKind::KeyboardButtonPressed { .. })
+                if event.occurred_at >= start =>
+                    {
+                        let bucket_start = event.occurred_at.unix_timestamp().div_euclid(10) * 10;
+                        raw_buckets
+                            .entry((event.device_id, bucket_start))
+                            .or_default()
+                            .keypress_count += 1;
+                    }
+                EventKind::Observation(ObservationKind::MouseClicked { .. })
+                if event.occurred_at >= start =>
+                    {
+                        let bucket_start = event.occurred_at.unix_timestamp().div_euclid(10) * 10;
+                        raw_buckets
+                            .entry((event.device_id, bucket_start))
+                            .or_default()
+                            .mouse_click_count += 1;
+                    }
+                EventKind::Observation(ObservationKind::MouseMoved { .. })
+                if event.occurred_at >= start =>
+                    {
+                        let bucket_start = event.occurred_at.unix_timestamp().div_euclid(10) * 10;
+                        raw_buckets
+                            .entry((event.device_id, bucket_start))
+                            .or_default()
+                            .mouse_move_count += 1;
+                    }
+                _ => {
+                    if let Some(mapped) = map_event_to_telemetry(event) {
+                        telemetry.push(mapped);
+                    }
+                }
+            }
+        }
+
+        for ((device_id, bucket_start), acc) in raw_buckets {
+            let bucket_end = OffsetDateTime::from_unix_timestamp(bucket_start + 10)
+                .unwrap_or(end)
+                .min(end);
+            telemetry.push(TelemetryEvent {
+                device_id,
+                occurred_at: bucket_end,
+                kind: TelemetryKind::InputSummary(InputBucket {
+                    occurred_at: bucket_end,
+                    duration: std::time::Duration::from_secs(10),
+                    keypress_count: acc.keypress_count,
+                    mouse_click_count: acc.mouse_click_count,
+                    mouse_move_count: acc.mouse_move_count,
+                    kinematics: None,
+                }),
+            });
+        }
+
+        telemetry.sort_by_key(|event| event.occurred_at);
+        Ok(telemetry)
+    }
+}
+
+fn map_event_to_telemetry(event: Event) -> Option<crate::analytics::TelemetryEvent> {
+    use crate::analytics::{InputBucket, TelemetryEvent, TelemetryKind};
+
+    let kind = match event.kind {
+        EventKind::CollectorStarted | EventKind::Heartbeat => {
+            TelemetryKind::SessionBoundary { active: true }
+        }
+        EventKind::CollectorStopped => TelemetryKind::SessionBoundary { active: false },
+        EventKind::Observation(obs) => match obs {
+            ObservationKind::IdleChanged { idle } => TelemetryKind::IdleState { is_idle: idle },
+            ObservationKind::SystemSleepChanged { sleeping } => {
+                TelemetryKind::SessionBoundary { active: !sleeping }
+            }
+            ObservationKind::FocusedApplicationChanged { app_id, title } => {
+                TelemetryKind::WindowFocus { app_id, title }
+            }
+            ObservationKind::ActiveBrowserTabChanged {
+                source_id,
+                window_id,
+                tab_id,
+                title,
+            }
+            | ObservationKind::ActiveBrowserTabTitleChanged {
+                source_id,
+                window_id,
+                tab_id,
+                title,
+            } => TelemetryKind::BrowserTab {
+                source_id,
+                window_id,
+                tab_id,
+                title,
+                domain: None,
+            },
+            ObservationKind::BrowserWindowFocusChanged {
+                source_id, focused, ..
+            } => TelemetryKind::BrowserFocus { source_id, focused },
+            ObservationKind::MouseKeyboardActivitySummary {
+                keypress_count,
+                mouse_click_count,
+                mouse_move_count,
+                window_duration_ms,
+                kinematics,
+            } => TelemetryKind::InputSummary(InputBucket {
+                occurred_at: event.occurred_at,
+                duration: std::time::Duration::from_millis(window_duration_ms),
+                keypress_count,
+                mouse_click_count,
+                mouse_move_count,
+                kinematics: kinematics.map(|k| crate::analytics::KinematicFeatures {
+                    trajectory_count: k.trajectory_count,
+                    mean_throughput_bps: f64::from(k.mean_throughput_mbps) / 1000.0,
+                    throughput_variance: f64::from(k.throughput_variance_mbps2) / 1000.0,
+                    mean_velocity_asymmetry: f64::from(k.mean_velocity_asymmetry_bps) / 10_000.0,
+                    mean_straightness_ratio: f64::from(k.mean_straightness_ratio_bps) / 10_000.0,
+                    mean_pre_click_hover_ms: f64::from(k.mean_pre_click_hover_ms),
+                    approach_angle_alignment: f64::from(k.approach_angle_alignment_bps) / 10_000.0,
+                }),
+            }),
+            ObservationKind::KeyboardButtonPressed { .. }
+            | ObservationKind::MouseClicked { .. }
+            | ObservationKind::MouseMoved { .. } => return None,
+        },
+        EventKind::AdapterStatus { .. } => return None,
+    };
+
+    Some(TelemetryEvent {
+        device_id: event.device_id,
+        occurred_at: event.occurred_at,
+        kind,
+    })
+}

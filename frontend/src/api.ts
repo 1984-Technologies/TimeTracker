@@ -1,6 +1,6 @@
 import { config } from "./config";
 import { clearSession, getToken, sessionSignal, type TokenResponse } from "./session";
-import type { UserAction, UserSummary } from "./types";
+import type { AnalyticsReport, UserAction, UserSummary } from "./types";
 
 export interface AdminAccount { id: string; username: string }
 export interface DeviceSummary { device_id: string; user_id: string }
@@ -70,4 +70,20 @@ export async function getUserActions(
     actions.push(...page.items);
     if (page.items.length === 0 || actions.length >= page.total) return actions;
   }
+}
+
+export function getUserAnalytics(
+    userId: string,
+    query: ActionsQuery,
+    signal?: AbortSignal,
+): Promise<AnalyticsReport> {
+  const params = new URLSearchParams({
+    start: query.start,
+    end: query.end,
+  });
+
+  return request<AnalyticsReport>(
+      `/users/${encodeURIComponent(userId)}/analytics?${params.toString()}`,
+      signal,
+  );
 }

@@ -45,6 +45,7 @@ impl HttpDashboardServer {
         Router::new()
             .route("/users", get(list_users))
             .route("/users/{id}/actions", get(user_actions))
+            .route("/users/{id}/analytics", get(user_analytics))
             .with_state(self.dashboard.clone())
     }
     pub fn router(&self) -> Router {
@@ -276,6 +277,28 @@ async fn user_actions(
     }))
 }
 
+#[derive(Debug, Deserialize)]
+struct AnalyticsQuery {
+    #[serde(with = "time::serde::rfc3339")]
+    start: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    end: OffsetDateTime,
+}
+
+async fn user_analytics(
+    State(dashboard): State<Arc<DashboardService>>,
+    Path(user_id): Path<UserId>,
+    Query(query): Query<AnalyticsQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let range = TimeRange {
+        start: query.start,
+        end: query.end,
+    };
+
+    let report = dashboard.user_analytics(user_id, range).await?;
+    Ok(Json(report))
+}
+
 #[async_trait::async_trait]
 impl ApiServer for HttpDashboardServer {
     async fn serve(
@@ -349,11 +372,15 @@ mod tests {
     }
 
     fn create_test_dashboard() -> Arc<DashboardService> {
-        Arc::new(DashboardService::new(
-            Arc::new(MockUserRepo),
-            Arc::new(MockActionRepo),
-        ))
+        let analytics = Arc::new(crate::analytics::AnalyticsEngine::with_defaults(Arc::new(
+            MockTelemetrySource,
+        )));
+        Arc::new(
+            DashboardService::new(Arc::new(MockUserRepo), Arc::new(MockActionRepo))
+                .with_analytics(analytics),
+        )
     }
+    
 
     #[tokio::test]
     async fn shutdown_respects_initial_true_value() {
@@ -544,5 +571,43 @@ mod tests {
     #[test]
     fn test_max_limit() {
         assert_eq!(MAX_LIMIT, 1000);
+    }
+
+    struct MockTelemetrySource;
+
+    #[async_trait::async_trait]
+    impl crate::analytics::TelemetrySource for MockTelemetrySource {
+        async fn fetch_stream(
+            &self,
+            _user_id: UserId,
+            _start: OffsetDateTime,
+            _end: OffsetDateTime,
+        ) -> Result<Vec<crate::analytics::TelemetryEvent>, crate::analytics::AnalyticsError>
+        {
+            Ok(vec![])
+        }
+    }
+    #[tokio::test]
+    async fn test_user_analytics_returns_200() {
+        let app = HttpDashboardServer::new(create_test_dashboard()).private_router();
+
+        let start = OffsetDateTime::from_unix_timestamp(100).unwrap();
+        let end = OffsetDateTime::from_unix_timestamp(200).unwrap();
+        let uri = format!(
+            "/users/{}/analytics?start={}&end={}",
+            Uuid::new_v4(),
+            start
+                .format(&time::format_description::well_known::Rfc3339)
+                .unwrap(),
+            end.format(&time::format_description::well_known::Rfc3339)
+                .unwrap(),
+        );
+
+        let response = app
+            .oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
     }
 }
