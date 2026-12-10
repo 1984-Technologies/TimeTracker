@@ -1,9 +1,9 @@
+pub mod analytics;
 pub mod api;
 pub mod auth;
 pub mod collection;
 pub mod dashboard;
 pub mod repositories;
-pub mod analytics;
 
 #[derive(Debug)]
 pub enum BackendError {

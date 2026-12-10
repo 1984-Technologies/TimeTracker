@@ -3,8 +3,7 @@ use time::OffsetDateTime;
 use timetracker_model::UserId;
 
 use super::model::{
-    ActivityCategory, ActivitySegment, AnalyticsError, DetectorVerdict, TelemetryEvent,
-    WorkContext,
+    ActivityCategory, ActivitySegment, AnalyticsError, DetectorVerdict, TelemetryEvent, WorkContext,
 };
 
 /// Порт получения потока телеметрии.

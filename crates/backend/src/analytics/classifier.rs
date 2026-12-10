@@ -240,7 +240,7 @@ fn is_valid_slug_part(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with('.')
         && s.bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
 }
 
 fn extract_repo_from_title(title: &str) -> Option<String> {

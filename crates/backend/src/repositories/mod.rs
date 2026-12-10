@@ -2,7 +2,7 @@ mod postgres;
 
 pub use postgres::{
     PostgresAdminAccountRepository, PostgresDeviceRepository, PostgresEventRepository,
-    PostgresUserActionRepository, PostgresUserRepository, PostgresTelemetrySource
+    PostgresTelemetrySource, PostgresUserActionRepository, PostgresUserRepository,
 };
 
 use async_trait::async_trait;

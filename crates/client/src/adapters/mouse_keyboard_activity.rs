@@ -170,84 +170,84 @@ impl DesktopAdapter for MouseKeyboardActivityAdapter {
             }
 
             tokio::select! {
-                biased;
+                            biased;
 
-                changed = shutdown.changed() => {
-                    if changed.is_err() || *shutdown.borrow() {
-                        stopping_children = true;
-                    }
-                }
-
-                _ = output.closed(), if can_send => {
-                    can_send = false;
-                    stopping_children = true;
-                }
-
-                completed = tasks.join_next(), if !tasks.is_empty() => {
-                    match completed {
-                        Some(Ok((index, child))) => {
-                            restored_children.push((index, child));
-                        }
-                        Some(Err(error)) if first_join_error.is_none() => {
-                            first_join_error = Some(error);
-                        }
-
-                        Some(Err(_)) => {}
-                        None => {}
-                    }
-
-                    stopping_children = true;
-                }
-
-_ = ticker.tick() => {
-                    let duration = window_started.elapsed();
-                    window_started = Instant::now();
-
-                    if !window.is_empty() {
-                        let summary = window.summary_and_reset(duration);
-
-                        if output
-                            .send(AdapterOutput::Observation(Observation {
-                                occurred_at: OffsetDateTime::now_utc(),
-                                kind: summary,
-                            }))
-                            .await
-                            .is_err()
-                        {
-                            can_send = false;
-                            stopping_children = true;
-                        }
-                    }
-                }
-
-                event = child_output_rx.recv() => {
-                    match event {
-                        Some(event) => {
-                            match handle_child_output(
-                                event,
-                                &mut window,
-                                &output,
-                            ).await {
-                                ChildOutputResult::Continue => {}
-
-                                ChildOutputResult::ChildUnavailable(reason) => {
-                                    child_failure_reason = Some(reason);
-                                    stopping_children = true;
-                                }
-
-                                ChildOutputResult::OutputClosed => {
-                                    can_send = false;
+                            changed = shutdown.changed() => {
+                                if changed.is_err() || *shutdown.borrow() {
                                     stopping_children = true;
                                 }
                             }
-                        }
 
-                        None => {
-                            break;
+                            _ = output.closed(), if can_send => {
+                                can_send = false;
+                                stopping_children = true;
+                            }
+
+                            completed = tasks.join_next(), if !tasks.is_empty() => {
+                                match completed {
+                                    Some(Ok((index, child))) => {
+                                        restored_children.push((index, child));
+                                    }
+                                    Some(Err(error)) if first_join_error.is_none() => {
+                                        first_join_error = Some(error);
+                                    }
+
+                                    Some(Err(_)) => {}
+                                    None => {}
+                                }
+
+                                stopping_children = true;
+                            }
+
+            _ = ticker.tick() => {
+                                let duration = window_started.elapsed();
+                                window_started = Instant::now();
+
+                                if !window.is_empty() {
+                                    let summary = window.summary_and_reset(duration);
+
+                                    if output
+                                        .send(AdapterOutput::Observation(Observation {
+                                            occurred_at: OffsetDateTime::now_utc(),
+                                            kind: summary,
+                                        }))
+                                        .await
+                                        .is_err()
+                                    {
+                                        can_send = false;
+                                        stopping_children = true;
+                                    }
+                                }
+                            }
+
+                            event = child_output_rx.recv() => {
+                                match event {
+                                    Some(event) => {
+                                        match handle_child_output(
+                                            event,
+                                            &mut window,
+                                            &output,
+                                        ).await {
+                                            ChildOutputResult::Continue => {}
+
+                                            ChildOutputResult::ChildUnavailable(reason) => {
+                                                child_failure_reason = Some(reason);
+                                                stopping_children = true;
+                                            }
+
+                                            ChildOutputResult::OutputClosed => {
+                                                can_send = false;
+                                                stopping_children = true;
+                                            }
+                                        }
+                                    }
+
+                                    None => {
+                                        break;
+                                    }
+                                }
+                            }
                         }
-                    }
-                }
-            }
         }
 
         while let Some(result) = tasks.join_next().await {

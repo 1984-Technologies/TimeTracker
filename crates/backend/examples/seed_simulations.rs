@@ -24,7 +24,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "sim-1-jiggler",
         build_jiggler_events(now),
     )
-        .await?;
+    .await?;
 
     // 2. Бот на кривых Безье (симметричный пик скорости 0.50, идеальная прямая 1.00, 0мс hover)
     seed_scenario(
@@ -33,7 +33,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "sim-2-bezier-bot",
         build_bezier_bot_events(now),
     )
-        .await?;
+    .await?;
 
     // 3. Реплей-бот (зацикленный повтор траектории: нулевая дисперсия TP и клики в один пиксель)
     seed_scenario(
@@ -42,7 +42,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "sim-3-replay-bot",
         build_replay_bot_events(now),
     )
-        .await?;
+    .await?;
 
     // 4. Смешанная смена: 12 минут живой работы в RustRover + 15 минут бота в Firefox
     seed_scenario(
@@ -51,9 +51,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "sim-4-mixed-shift",
         build_mixed_shift_events(now),
     )
-        .await?;
+    .await?;
 
-    println!("Готово! Откройте http://127.0.0.1:5173/ (Team activity) и проверьте пользователей sim-1..sim-4.");
+    println!(
+        "Готово! Откройте http://127.0.0.1:5173/ (Team activity) и проверьте пользователей sim-1..sim-4."
+    );
     Ok(())
 }
 
@@ -100,7 +102,10 @@ async fn seed_scenario(
     }
 
     event_repo.insert_batch(user_id, &events).await?;
-    println!("Создан пользователь '{username}' ({} событий)", events.len());
+    println!(
+        "Создан пользователь '{username}' ({} событий)",
+        events.len()
+    );
     Ok(())
 }
 
@@ -169,7 +174,9 @@ fn build_bezier_bot_events(now: OffsetDateTime) -> Vec<Event> {
             start + Duration::seconds(1),
             EventKind::Observation(ObservationKind::FocusedApplicationChanged {
                 app_id: "org.mozilla.firefox".into(),
-                title: Some("1984-technologies/timetracker: Pull Requests — Mozilla Firefox".into()),
+                title: Some(
+                    "1984-technologies/timetracker: Pull Requests — Mozilla Firefox".into(),
+                ),
             }),
         ),
     ];
@@ -189,8 +196,8 @@ fn build_bezier_bot_events(now: OffsetDateTime) -> Vec<Event> {
                     throughput_variance_mbps2: 12,
                     mean_velocity_asymmetry_bps: 5000, // строго симметричный колокол Безье
                     mean_straightness_ratio_bps: 10000, // идеальная прямая L/A = 1.0000
-                    mean_pre_click_hover_ms: 0,         // мгновенный клик без прицеливания
-                    approach_angle_alignment_bps: 150,  // круговой/нулевой разброс кликов
+                    mean_pre_click_hover_ms: 0,        // мгновенный клик без прицеливания
+                    approach_angle_alignment_bps: 150, // круговой/нулевой разброс кликов
                 }),
             }),
         ));

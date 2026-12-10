@@ -68,7 +68,10 @@ impl AnalyticsEngine {
             });
         }
 
-        let events = self.source.fetch_stream(user_id, start, effective_end).await?;
+        let events = self
+            .source
+            .fetch_stream(user_id, start, effective_end)
+            .await?;
         let segments = build_timeline(events, start, effective_end, self.classifier.as_ref());
         let mut active_work = Duration::ZERO;
         let mut idle_time = Duration::ZERO;

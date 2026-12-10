@@ -422,9 +422,9 @@ async fn postgres_analytics_reconstructs_timeline_and_reads_input_summaries() {
         Arc::new(PostgresUserRepository::new(pool.clone())),
         Arc::new(PostgresUserActionRepository::new(pool.clone())),
     )
-        .with_analytics(Arc::new(AnalyticsEngine::with_defaults(Arc::new(
-            PostgresTelemetrySource::new(pool.clone()),
-        ))));
+    .with_analytics(Arc::new(AnalyticsEngine::with_defaults(Arc::new(
+        PostgresTelemetrySource::new(pool.clone()),
+    ))));
 
     let report = dashboard
         .user_analytics(
