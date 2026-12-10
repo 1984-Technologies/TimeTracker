@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { BarChart3 } from "lucide-react";
 import { buildAppActivityChart, formatDuration } from "../analytics";
@@ -12,7 +12,17 @@ interface AppActivityChartProps {
 
 export function AppActivityChart({ actions, rangeStart, rangeEnd }: AppActivityChartProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
-  const chart = buildAppActivityChart(actions, rangeStart, rangeEnd);
+  const effectiveRangeEnd = useMemo(() => {
+    const startMs = Date.parse(rangeStart);
+    const endMs = Date.parse(rangeEnd);
+    const nowMs = Date.now();
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs >= nowMs) {
+      return rangeEnd;
+    }
+    return new Date(Math.min(endMs, nowMs)).toISOString();
+  }, [rangeStart, rangeEnd, actions]);
+
+  const chart = buildAppActivityChart(actions, rangeStart, effectiveRangeEnd);
   const chartWidth = Math.max(760, chart.buckets.length * 12);
   const labelInterval = Math.max(0, Math.ceil(chart.buckets.length / 8) - 1);
 

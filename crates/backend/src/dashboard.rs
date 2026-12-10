@@ -4,6 +4,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use timetracker_model::{AdapterStatus, DeviceId, EventId, ObservationType, UserId};
+use crate::analytics::{AnalyticsEngine, AnalyticsError, AnalyticsReport};
 
 use crate::{
     BackendError,
@@ -64,6 +65,7 @@ pub struct UserAction {
 pub struct DashboardService {
     pub(crate) _users: Arc<dyn UserRepository>,
     pub(crate) _actions: Arc<dyn UserActionRepository>,
+    pub(crate) analytics: Option<Arc<AnalyticsEngine>>,
 }
 
 impl DashboardService {
@@ -71,7 +73,33 @@ impl DashboardService {
         Self {
             _users: users,
             _actions: actions,
+            analytics: None,
         }
+    }
+
+    pub fn with_analytics(mut self, analytics: Arc<AnalyticsEngine>) -> Self {
+        self.analytics = Some(analytics);
+        self
+    }
+
+    pub async fn user_analytics(
+        &self,
+        user_id: UserId,
+        range: TimeRange,
+    ) -> Result<AnalyticsReport, BackendError> {
+        range.validate()?;
+
+        let engine = self.analytics.as_ref().ok_or_else(|| {
+            BackendError::Internal("analytics engine is not configured".to_owned())
+        })?;
+
+        engine
+            .analyze_user(user_id, range.start, range.end)
+            .await
+            .map_err(|err| match err {
+                AnalyticsError::InvalidRange(msg) => BackendError::Validation(msg),
+                AnalyticsError::Source(msg) => BackendError::Internal(msg),
+            })
     }
 
     pub async fn list_users(&self) -> Result<Vec<UserSummary>, BackendError> {

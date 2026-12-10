@@ -354,3 +354,108 @@ async fn postgres_admin_accounts_crud_and_concurrent_seeding() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires an isolated TEST_DATABASE_URL"]
+async fn postgres_analytics_reconstructs_timeline_and_reads_input_summaries() {
+    use std::sync::Arc;
+    use timetracker_backend::{analytics::AnalyticsEngine, dashboard::DashboardService};
+
+    let _guard = DB_TEST_LOCK.lock().await;
+    let pool = connect_and_init().await;
+
+    let user = UserId(Uuid::new_v4());
+    let device = DeviceId(Uuid::new_v4());
+
+    sqlx::query("INSERT INTO users (id, name) VALUES ($1, 'Analytics Test User')")
+        .bind(user.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO devices (id, user_id, credential_hash) VALUES ($1, $2, $3)")
+        .bind(device.0)
+        .bind(user.0)
+        .bind(sample_hash('c'))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let events_repo = PostgresEventRepository::new(pool.clone());
+    let base = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
+
+    let batch = vec![
+        // Событие до начала окна [base, base + 120s] — должно прогреть контекст (DeepWork: timetracker)
+        Event {
+            id: EventId(Uuid::new_v4()),
+            device_id: device,
+            occurred_at: base - time::Duration::seconds(30),
+            kind: EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                app_id: "code".to_owned(),
+                title: Some("analytics.rs — timetracker — Visual Studio Code".to_owned()),
+            }),
+        },
+        // Бакет ввода внутри окна (колонка `action` для него NULL, читается из `payload`)
+        Event {
+            id: EventId(Uuid::new_v4()),
+            device_id: device,
+            occurred_at: base + time::Duration::seconds(10),
+            kind: EventKind::Observation(ObservationKind::MouseKeyboardActivitySummary {
+                keypress_count: 45,
+                mouse_click_count: 2,
+                mouse_move_count: 18,
+                window_duration_ms: 10_000,
+                kinematics: None,
+            }),
+        },
+        // Переход в idle на отметке +80с (итого 80с DeepWork и 40с Idle)
+        Event {
+            id: EventId(Uuid::new_v4()),
+            device_id: device,
+            occurred_at: base + time::Duration::seconds(80),
+            kind: EventKind::Observation(ObservationKind::IdleChanged { idle: true }),
+        },
+    ];
+
+    events_repo.insert_batch(user, &batch).await.unwrap();
+
+    let dashboard = DashboardService::new(
+        Arc::new(PostgresUserRepository::new(pool.clone())),
+        Arc::new(PostgresUserActionRepository::new(pool.clone())),
+    )
+        .with_analytics(Arc::new(AnalyticsEngine::with_defaults(Arc::new(
+            PostgresTelemetrySource::new(pool.clone()),
+        ))));
+
+    let report = dashboard
+        .user_analytics(
+            user,
+            TimeRange {
+                start: base,
+                end: base + time::Duration::seconds(120),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(report.total_tracked_ms, 120_000);
+    assert_eq!(report.active_work_ms, 80_000);
+    assert_eq!(report.deep_work_ms, 80_000);
+    assert_eq!(report.idle_time_ms, 40_000);
+    assert_eq!(report.overall_human_confidence, 1.0);
+
+    sqlx::query("DELETE FROM events WHERE user_id = $1")
+        .bind(user.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM devices WHERE user_id = $1")
+        .bind(user.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(user.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+}

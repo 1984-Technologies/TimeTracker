@@ -154,6 +154,15 @@ fn convert_proto_event(
                 mouse_click_count: summary.mouse_click_count,
                 mouse_move_count: summary.mouse_move_count,
                 window_duration_ms: summary.window_duration_ms,
+                kinematics: summary.kinematics.map(|k| timetracker_model::KinematicSummary {
+                    trajectory_count: k.trajectory_count,
+                    mean_throughput_mbps: k.mean_throughput_mbps,
+                    throughput_variance_mbps2: k.throughput_variance_mbps2,
+                    mean_velocity_asymmetry_bps: k.mean_velocity_asymmetry_bps,
+                    mean_straightness_ratio_bps: k.mean_straightness_ratio_bps,
+                    mean_pre_click_hover_ms: k.mean_pre_click_hover_ms,
+                    approach_angle_alignment_bps: k.approach_angle_alignment_bps,
+                }),
             })
         }
         event_message::Kind::AdapterStatus(status_msg) => convert_adapter_status(status_msg)?,
@@ -504,5 +513,49 @@ mod tests {
 
         let err = server.upload_events(req).await.unwrap_err();
         assert_eq!(err.code(), Code::Unauthenticated);
+    }
+
+    #[test]
+    fn convert_proto_event_preserves_kinematic_summary() {
+        let device_uuid = Uuid::new_v4();
+        let event_uuid = Uuid::new_v4();
+        let mut proto_event = valid_proto_event(event_uuid, device_uuid);
+        proto_event.kind = Some(event_message::Kind::MouseKeyboardActivitySummary(
+            proto::MouseKeyboardActivitySummaryMessage {
+                keypress_count: 12,
+                mouse_click_count: 2,
+                mouse_move_count: 45,
+                window_duration_ms: 10_000,
+                kinematics: Some(proto::KinematicSummaryMessage {
+                    trajectory_count: 3,
+                    mean_throughput_mbps: 4250,
+                    throughput_variance_mbps2: 310,
+                    mean_velocity_asymmetry_bps: 3100,
+                    mean_straightness_ratio_bps: 10800,
+                    mean_pre_click_hover_ms: 85,
+                    approach_angle_alignment_bps: 7400,
+                }),
+            },
+        ));
+
+        let converted = convert_proto_event(proto_event, DeviceId(device_uuid)).unwrap();
+        assert_eq!(
+            converted.kind,
+            EventKind::Observation(ObservationKind::MouseKeyboardActivitySummary {
+                keypress_count: 12,
+                mouse_click_count: 2,
+                mouse_move_count: 45,
+                window_duration_ms: 10_000,
+                kinematics: Some(timetracker_model::KinematicSummary {
+                    trajectory_count: 3,
+                    mean_throughput_mbps: 4250,
+                    throughput_variance_mbps2: 310,
+                    mean_velocity_asymmetry_bps: 3100,
+                    mean_straightness_ratio_bps: 10800,
+                    mean_pre_click_hover_ms: 85,
+                    approach_angle_alignment_bps: 7400,
+                }),
+            })
+        );
     }
 }

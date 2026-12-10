@@ -30,6 +30,17 @@ pub enum AdapterStatus {
     Unavailable { reason: String },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct KinematicSummary {
+    pub trajectory_count: u32,
+    pub mean_throughput_mbps: u32,
+    pub throughput_variance_mbps2: u32,
+    pub mean_velocity_asymmetry_bps: u32,
+    pub mean_straightness_ratio_bps: u32,
+    pub mean_pre_click_hover_ms: u32,
+    pub approach_angle_alignment_bps: u32,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum ObservationKind {
     IdleChanged {
@@ -76,6 +87,8 @@ pub enum ObservationKind {
         mouse_click_count: u64,
         mouse_move_count: u64,
         window_duration_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kinematics: Option<KinematicSummary>,
     },
 }
 
