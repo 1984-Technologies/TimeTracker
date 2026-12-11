@@ -10,19 +10,22 @@ pub struct RuleBasedClassifier;
 
 impl ActivityClassifier for RuleBasedClassifier {
     fn classify(&self, context: &WorkContext) -> ActivityCategory {
-        let effective_title = context
-            .browser_title
-            .as_deref()
-            .or(context.window_title.as_deref());
-
-        if let Some(domain) = &context.browser_domain {
-            let category = classify_domain(domain, effective_title);
-            if category != ActivityCategory::Uncategorized {
-                return category;
-            }
-        }
-        classify_desktop(&context.app_id, effective_title)
+        classify_rules(context)
     }
+}
+
+pub(super) fn classify_rules(context: &WorkContext) -> ActivityCategory {
+    let title = context
+        .browser_title
+        .as_deref()
+        .or(context.window_title.as_deref());
+    if let Some(domain) = &context.browser_domain {
+        let category = classify_domain(domain, title);
+        if category != ActivityCategory::Uncategorized {
+            return category;
+        }
+    }
+    classify_desktop(&context.app_id, title)
 }
 
 fn classify_domain(domain: &str, title: Option<&str>) -> ActivityCategory {
@@ -83,7 +86,7 @@ fn classify_domain(domain: &str, title: Option<&str>) -> ActivityCategory {
     ];
 
     if DEEP_WORK_DOMAINS.iter().any(matches_domain) {
-        let project = title.and_then(extract_project_from_title);
+        let project = title.and_then(|title| repository_project(domain, title));
         return ActivityCategory::DeepWork { project };
     }
 
@@ -98,10 +101,10 @@ fn classify_domain(domain: &str, title: Option<&str>) -> ActivityCategory {
     ActivityCategory::Uncategorized
 }
 
-fn classify_desktop(app_id: &str, title: Option<&str>) -> ActivityCategory {
-    let app = app_id.to_ascii_lowercase();
+pub(super) fn classify_desktop(app_id: &str, title: Option<&str>) -> ActivityCategory {
+    let app = app_id.trim().to_ascii_lowercase();
 
-    const IDE_AND_TOOLS: &[&str] = &[
+    const EDITORS: &[&str] = &[
         "code",
         "vscodium",
         "zed",
@@ -115,6 +118,8 @@ fn classify_desktop(app_id: &str, title: Option<&str>) -> ActivityCategory {
         "nvim",
         "vim",
         "emacs",
+    ];
+    const WORK_TOOLS: &[&str] = &[
         "alacritty",
         "kitty",
         "wezterm",
@@ -127,6 +132,14 @@ fn classify_desktop(app_id: &str, title: Option<&str>) -> ActivityCategory {
         "obsidian",
         "docker",
         "postman",
+        "chatgpt",
+        "com.openai.chat",
+        "com.openai.chatgpt",
+        "com.mitchellh.ghostty",
+        "org.gnome.terminal",
+        "org.kde.konsole",
+        "md.obsidian",
+        "com.getpostman.postman",
     ];
 
     const MESSENGERS_AND_CALLS: &[&str] = &[
@@ -138,105 +151,43 @@ fn classify_desktop(app_id: &str, title: Option<&str>) -> ActivityCategory {
         "skype",
         "teams",
         "element",
+        "org.telegram.desktop",
+        "com.tdesktop.telegram",
+        "com.slack.slack",
+        "com.discordapp.discord",
+        "us.zoom.zoom",
+        "org.mozilla.thunderbird",
+        "im.riot.riot",
     ];
 
-    const MEDIA_AND_GAMES: &[&str] = &["steam", "vlc", "mpv", "spotify", "lutris"];
+    const MEDIA_AND_GAMES: &[&str] = &[
+        "steam",
+        "vlc",
+        "mpv",
+        "spotify",
+        "lutris",
+        "com.valvesoftware.steam",
+        "org.videolan.vlc",
+        "io.mpv.mpv",
+        "com.spotify.client",
+        "net.lutris.lutris",
+    ];
 
-    if IDE_AND_TOOLS.iter().any(|item| app.contains(item)) {
-        let project = title.and_then(extract_project_from_title);
+    let editor_id = app.strip_prefix("jetbrains-").unwrap_or(&app);
+    if EDITORS.contains(&editor_id)
+        || ["com.visualstudio.code", "dev.zed.zed"].contains(&app.as_str())
+    {
+        let project = title.and_then(extract_workspace_from_title);
         return ActivityCategory::DeepWork { project };
     }
-
-    if MESSENGERS_AND_CALLS.iter().any(|item| app.contains(item)) {
+    if WORK_TOOLS.contains(&app.as_str()) {
+        return ActivityCategory::DeepWork { project: None };
+    }
+    if MESSENGERS_AND_CALLS.contains(&app.as_str()) {
         return ActivityCategory::Communication;
     }
-
-    if MEDIA_AND_GAMES.iter().any(|item| app.contains(item)) {
+    if MEDIA_AND_GAMES.contains(&app.as_str()) {
         return ActivityCategory::Distraction;
-    }
-
-    // Если активен браузер без расширения — классифицируем по заголовку окна ОС
-    if let Some(win_title) = title {
-        let t = win_title.to_ascii_lowercase();
-
-        const BROWSER_DEEP_WORK_KEYWORDS: &[&str] = &[
-            "github",
-            "gitlab",
-            "bitbucket",
-            "docs.rs",
-            "crates.io",
-            "stackoverflow",
-            "stack overflow",
-            "developer.mozilla.org",
-            "mdn",
-            "jira",
-            "linear",
-            "notion",
-            "figma",
-            "localhost",
-            "127.0.0.1",
-            "rust",
-            "axum",
-            "sqlx",
-            "tokio",
-            "tauri",
-            "timetracker",
-            "gemini",
-            "chatgpt",
-            "claude",
-            "deepseek",
-            "perplexity",
-            "google docs",
-            "google sheets",
-            "google trang tính",
-            "google таблицы",
-            "google документы",
-            "overleaf",
-            "wikipedia",
-            "arxiv",
-            "habr",
-        ];
-
-        const BROWSER_DISTRACTION_KEYWORDS: &[&str] = &[
-            "youtube",
-            "twitch",
-            "reddit",
-            "vk.com",
-            "вконтакте",
-            "instagram",
-            "tiktok",
-            "netflix",
-            "pikabu",
-        ];
-
-        const BROWSER_COMM_KEYWORDS: &[&str] = &[
-            "telegram",
-            "slack",
-            "discord",
-            "gmail",
-            "outlook",
-            "google meet",
-            "zoom",
-            "teams",
-        ];
-
-        if BROWSER_DEEP_WORK_KEYWORDS.iter().any(|kw| t.contains(kw)) {
-            let project = extract_repo_from_title(win_title).or_else(|| {
-                if t.contains("timetracker") {
-                    Some("TimeTracker".to_owned())
-                } else {
-                    None
-                }
-            });
-            return ActivityCategory::DeepWork { project };
-        }
-
-        if BROWSER_DISTRACTION_KEYWORDS.iter().any(|kw| t.contains(kw)) {
-            return ActivityCategory::Distraction;
-        }
-        if BROWSER_COMM_KEYWORDS.iter().any(|kw| t.contains(kw)) {
-            return ActivityCategory::Communication;
-        }
     }
 
     ActivityCategory::Uncategorized
@@ -249,21 +200,45 @@ fn is_valid_slug_part(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
 }
 
-fn extract_repo_from_title(title: &str) -> Option<String> {
-    for token in title.split_whitespace() {
-        if token.starts_with('/')
-            || token.starts_with('~')
-            || token.starts_with("[~")
-            || token.starts_with("[/")
-        {
+const FORGES: &[&str] = &["github.com", "gitlab.com", "bitbucket.org"];
+
+fn repository_project(domain: &str, title: &str) -> Option<String> {
+    let forge_in_context = FORGES.iter().any(|host| domain.eq_ignore_ascii_case(host));
+
+    const FORGE_ROUTES: &[&str] = &[
+        "features",
+        "topics",
+        "marketplace",
+        "settings",
+        "orgs",
+        "search",
+        "groups",
+        "explore",
+        "snippets",
+        "-",
+    ];
+    for token in title.split_whitespace().rev() {
+        let token = token
+            .trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '"' | '\'' | ',' | ':'));
+        let address = token
+            .strip_prefix("https://")
+            .or_else(|| token.strip_prefix("http://"))
+            .unwrap_or(token);
+        let address = address.strip_prefix("www.").unwrap_or(address);
+        let path = FORGES.iter().find_map(|host| {
+            address
+                .strip_prefix(host)
+                .and_then(|path| path.strip_prefix('/'))
+        });
+        let mut parts = path.unwrap_or(token).split(['/', '?', '#']);
+        let (Some(owner), Some(repo)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if path.is_none() && (!forge_in_context || owner.contains('.') || parts.next().is_some()) {
             continue;
         }
-        if let Some((org, repo)) = token.split_once('/') {
-            let repo_clean = repo
-                .trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '_' && c != '.');
-            if is_valid_slug_part(org) && is_valid_slug_part(repo_clean) {
-                return Some(repo_clean.to_owned());
-            }
+        if !FORGE_ROUTES.contains(&owner) && is_valid_slug_part(owner) && is_valid_slug_part(repo) {
+            return Some(repo.strip_suffix(".git").unwrap_or(repo).to_owned());
         }
     }
     None
@@ -284,21 +259,16 @@ fn looks_like_source_file(token: &str) -> bool {
     false
 }
 
-/// Пытается извлечь имя проекта из заголовка IDE или репозитория:
-/// "timeline.rs — timetracker — Visual Studio Code" -> Some("timetracker")
-/// "TimeTracker [~/RustRoverProjects/TimeTracker] – mod.rs" -> Some("TimeTracker")
-/// "1984-technologies/timetracker: Time tracker" -> Some("timetracker")
-fn extract_project_from_title(title: &str) -> Option<String> {
-    if let Some(repo) = extract_repo_from_title(title) {
-        return Some(repo);
-    }
-
+fn extract_workspace_from_title(title: &str) -> Option<String> {
     let parts: Vec<&str> = title
         .split(&['—', '–', '|'][..])
         .flat_map(|chunk| chunk.split(" - "))
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
+    if parts.len() < 2 {
+        return None;
+    }
 
     const IGNORED_SUFFIXES: &[&str] = &[
         "visual studio code",
@@ -322,7 +292,7 @@ fn extract_project_from_title(title: &str) -> Option<String> {
     for part in parts.iter().rev() {
         // Убираем суффикс пути в скобках у JetBrains IDE: "TimeTracker [~/...]" -> "TimeTracker"
         let cleaned = part.split('[').next().unwrap_or(part).trim();
-        if cleaned.is_empty() {
+        if cleaned.is_empty() || cleaned.contains(['/', '\\']) {
             continue;
         }
 
@@ -345,12 +315,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn generic_pages_do_not_create_projects_and_repo_links_use_the_repo_name() {
+        for (domain, title) in [
+            ("localhost", "TimeTracker Dashboard"),
+            ("stackoverflow.com", "Stack Overflow"),
+            (
+                "stackoverflow.com",
+                "stackoverflow.com/questions/76515592/example",
+            ),
+            ("github.com", "Just a moment..."),
+            (
+                "github.com",
+                "github.com/orgs/1984-Technologies/repositories",
+            ),
+        ] {
+            assert_eq!(
+                classify_domain(domain, Some(title)),
+                ActivityCategory::DeepWork { project: None }
+            );
+        }
+        assert_eq!(
+            classify_domain(
+                "github.com",
+                Some("github.com/1984-Technologies/TimeTracker/pull/65")
+            ),
+            ActivityCategory::DeepWork {
+                project: Some("TimeTracker".into())
+            }
+        );
+        assert_eq!(
+            classify_desktop("firefox", Some("TimeTracker Dashboard — Firefox")),
+            ActivityCategory::Uncategorized
+        );
+    }
+
+    #[test]
     fn extracts_project_from_ide_and_github_titles() {
         let ctx_vscode = WorkContext {
             app_id: "code".to_owned(),
             window_title: Some("timeline.rs — timetracker — Visual Studio Code".to_owned()),
             browser_domain: None,
             browser_title: None,
+            tab_observation: None,
             embedding_gemma_2: Default::default(),
         };
         assert_eq!(
@@ -365,6 +371,7 @@ mod tests {
             window_title: Some("TimeTracker [~/RustRoverProjects/TimeTracker] – mod.rs".to_owned()),
             browser_domain: None,
             browser_title: None,
+            tab_observation: None,
             embedding_gemma_2: Default::default(),
         };
         assert_eq!(
@@ -379,6 +386,7 @@ mod tests {
             window_title: None,
             browser_domain: Some("github.com".to_owned()),
             browser_title: Some("Pull requests · 1984-technologies/timetracker".to_owned()),
+            tab_observation: None,
             embedding_gemma_2: Default::default(),
         };
         assert_eq!(
@@ -393,11 +401,12 @@ mod tests {
             window_title: Some("std::time::Duration - Rust — Mozilla Firefox".to_owned()),
             browser_domain: None,
             browser_title: None,
+            tab_observation: None,
             embedding_gemma_2: Default::default(),
         };
         assert_eq!(
             RuleBasedClassifier.classify(&ctx_firefox_docs),
-            ActivityCategory::DeepWork { project: None }
+            ActivityCategory::Uncategorized
         );
     }
 }

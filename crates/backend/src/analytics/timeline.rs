@@ -4,13 +4,15 @@ use time::{Duration as TimeDuration, OffsetDateTime};
 
 use super::{
     model::{
-        ActivityCategory, ActivitySegment, InputBucket, TelemetryEvent, TelemetryKind, WorkContext,
+        ActivityCategory, ActivitySegment, InputBucket, TabObservation, TelemetryEvent,
+        TelemetryKind, WorkContext,
     },
     ports::ActivityClassifier,
 };
 
 #[derive(Clone, Debug)]
 struct BrowserTab {
+    observation: TabObservation,
     title: Option<String>,
     domain: Option<String>,
     embedding_gemma_2: Arc<[i16]>,
@@ -22,6 +24,8 @@ struct TrackerState {
     is_idle: bool,
     window_app_id: Option<String>,
     window_title: Option<String>,
+    window_observation: Option<TabObservation>,
+    window_embedding: Arc<[i16]>,
     browser_tabs: HashMap<(String, i64), BrowserTab>,
     focused_browser: Option<(String, i64)>,
 }
@@ -40,12 +44,20 @@ impl TrackerState {
                 self.session_active = true;
                 self.is_idle = *is_idle;
             }
-            TelemetryKind::WindowFocus { app_id, title } => {
+            TelemetryKind::WindowFocus {
+                app_id,
+                title,
+                observation,
+                embedding_gemma_2,
+            } => {
                 self.session_active = true;
                 self.window_app_id = Some(app_id.clone());
                 self.window_title = title.clone();
+                self.window_observation = *observation;
+                self.window_embedding = Arc::clone(embedding_gemma_2);
             }
             TelemetryKind::BrowserTab {
+                observation,
                 source_id,
                 window_id,
                 title,
@@ -57,6 +69,7 @@ impl TrackerState {
                 self.browser_tabs.insert(
                     (source_id.clone(), *window_id),
                     BrowserTab {
+                        observation: *observation,
                         title: title.clone(),
                         domain: domain.clone(),
                         embedding_gemma_2: Arc::clone(embedding_gemma_2),
@@ -99,14 +112,18 @@ impl TrackerState {
             None
         };
 
+        if app_id.is_empty() {
+            return None;
+        }
         Some(WorkContext {
             app_id,
             window_title: self.window_title.clone(),
             browser_domain: tab.and_then(|tab| tab.domain.clone()),
             browser_title: tab.and_then(|tab| tab.title.clone()),
+            tab_observation: tab.map(|tab| tab.observation).or(self.window_observation),
             embedding_gemma_2: tab
                 .map(|tab| Arc::clone(&tab.embedding_gemma_2))
-                .unwrap_or_default(),
+                .unwrap_or_else(|| Arc::clone(&self.window_embedding)),
         })
     }
 }
@@ -285,16 +302,12 @@ fn flush_segment(
     }
 
     let buckets = std::mem::take(pending_buckets);
-    let context = if state.is_idle {
-        None
-    } else {
-        state.current_context()
-    };
-
-    let category = match &context {
-        Some(ctx) if !state.is_idle => classifier.classify(ctx),
-        _ => ActivityCategory::Uncategorized,
-    };
+    let context = state.current_context();
+    let category = context
+        .as_ref()
+        .map_or(ActivityCategory::Uncategorized, |ctx| {
+            classifier.classify(ctx)
+        });
 
     // Склеиваем соседние сегменты с идентичным состоянием и категорией
     if let Some(last) = segments.last_mut() {
@@ -363,6 +376,8 @@ mod tests {
             ev(
                 90,
                 TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Arc::default(),
                     app_id: "code".to_owned(),
                     title: Some("timeline.rs".to_owned()),
                 },
@@ -383,6 +398,8 @@ mod tests {
             ev(
                 125,
                 TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Arc::default(),
                     app_id: "firefox".to_owned(),
                     title: Some("Docs".to_owned()),
                 },
@@ -418,7 +435,7 @@ mod tests {
         assert_eq!(segments[2].start, ts(140));
         assert_eq!(segments[2].end, ts(160));
         assert!(segments[2].is_idle);
-        assert!(segments[2].context.is_none());
+        assert_eq!(segments[2].context.as_ref().unwrap().app_id, "firefox");
     }
 
     #[test]
@@ -427,6 +444,10 @@ mod tests {
             ev(
                 100,
                 TelemetryKind::BrowserTab {
+                    observation: TabObservation {
+                        device_id: DeviceId(Uuid::nil()),
+                        event_id: timetracker_model::EventId(Uuid::new_v4()),
+                    },
                     source_id: "prof/sess".to_owned(),
                     window_id: 1,
                     tab_id: 10,
@@ -446,6 +467,10 @@ mod tests {
             ev(
                 110,
                 TelemetryKind::BrowserTab {
+                    observation: TabObservation {
+                        device_id: DeviceId(Uuid::nil()),
+                        event_id: timetracker_model::EventId(Uuid::new_v4()),
+                    },
                     source_id: "prof/sess".to_owned(),
                     window_id: 2,
                     tab_id: 20,
@@ -457,6 +482,8 @@ mod tests {
             ev(
                 120,
                 TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Arc::default(),
                     app_id: "code".to_owned(),
                     title: Some("main.rs".to_owned()),
                 },

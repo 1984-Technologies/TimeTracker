@@ -8,7 +8,7 @@ use axum::{
     http::{HeaderValue, Method, StatusCode, header},
     middleware,
     response::IntoResponse,
-    routing::get,
+    routing::{get, patch},
 };
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -21,6 +21,7 @@ use tower_http::{
 
 use crate::{
     BackendError,
+    analytics::{ActivityLabel, ClassifierMode, TabObservation},
     api::ApiServer,
     dashboard::{DashboardService, TimeRange},
 };
@@ -46,6 +47,11 @@ impl HttpDashboardServer {
             .route("/users", get(list_users))
             .route("/users/{id}/actions", get(user_actions))
             .route("/users/{id}/analytics", get(user_analytics))
+            .route(
+                "/users/{id}/analytics/tab-correction",
+                patch(set_tab_correction),
+            )
+            .route("/users/{id}/analytics/app-rule", patch(set_app_rule))
             .with_state(self.dashboard.clone())
     }
     pub fn router(&self) -> Router {
@@ -279,6 +285,8 @@ async fn user_actions(
 
 #[derive(Debug, Deserialize)]
 struct AnalyticsQuery {
+    #[serde(default)]
+    classifier: ClassifierMode,
     #[serde(with = "time::serde::rfc3339")]
     start: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
@@ -295,8 +303,46 @@ async fn user_analytics(
         end: query.end,
     };
 
-    let report = dashboard.user_analytics(user_id, range).await?;
+    let report = dashboard
+        .user_analytics(user_id, range, query.classifier)
+        .await?;
     Ok(Json(report))
+}
+
+#[derive(Debug, Deserialize)]
+struct AppRuleRequest {
+    app_id: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    label: Option<ActivityLabel>,
+}
+
+async fn set_app_rule(
+    State(dashboard): State<Arc<DashboardService>>,
+    Path(user_id): Path<UserId>,
+    Json(request): Json<AppRuleRequest>,
+) -> Result<StatusCode, ApiError> {
+    dashboard
+        .set_app_rule(user_id, &request.app_id, request.label)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
+struct TabCorrectionRequest {
+    observation: TabObservation,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    label: Option<ActivityLabel>,
+}
+
+async fn set_tab_correction(
+    State(dashboard): State<Arc<DashboardService>>,
+    Path(user_id): Path<UserId>,
+    Json(request): Json<TabCorrectionRequest>,
+) -> Result<StatusCode, ApiError> {
+    dashboard
+        .set_tab_correction(user_id, request.observation, request.label)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[async_trait::async_trait]

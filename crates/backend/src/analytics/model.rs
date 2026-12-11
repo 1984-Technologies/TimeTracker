@@ -2,7 +2,7 @@ use std::{fmt, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use timetracker_model::DeviceId;
+use timetracker_model::{DeviceId, EventId};
 
 /// Нормализованное событие для аналитического движка.
 #[derive(Clone, Debug, PartialEq)]
@@ -25,11 +25,14 @@ pub enum TelemetryKind {
     },
     /// Смена активного окна ОС.
     WindowFocus {
+        observation: Option<TabObservation>,
+        embedding_gemma_2: Arc<[i16]>,
         app_id: String,
         title: Option<String>,
     },
     /// Смена активной вкладки или её заголовка в браузере (на вырост для #32/#58).
     BrowserTab {
+        observation: TabObservation,
         source_id: String,
         window_id: i64,
         tab_id: i64,
@@ -76,6 +79,18 @@ pub struct KinematicFeatures {
     pub approach_angle_alignment: f64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TabObservation {
+    pub device_id: DeviceId,
+    pub event_id: EventId,
+}
+
+pub struct TabCorrection {
+    pub observation: TabObservation,
+    pub label: ActivityLabel,
+    pub embedding: Vec<i16>,
+}
+
 /// Контекст работы пользователя в конкретный момент времени.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct WorkContext {
@@ -83,6 +98,8 @@ pub struct WorkContext {
     pub window_title: Option<String>,
     pub browser_domain: Option<String>,
     pub browser_title: Option<String>,
+    #[serde(skip)]
+    pub tab_observation: Option<TabObservation>,
     #[serde(skip)]
     pub embedding_gemma_2: Arc<[i16]>,
 }
@@ -139,6 +156,83 @@ pub struct ProjectBreakdown {
     pub duration_ms: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClassifierMode {
+    #[default]
+    Embeddings,
+    Rules,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityLabel {
+    DeepWork,
+    Communication,
+    Distraction,
+    Uncategorized,
+    Idle,
+}
+
+impl ActivityLabel {
+    pub(super) fn category(self) -> Option<ActivityCategory> {
+        match self {
+            Self::DeepWork => Some(ActivityCategory::DeepWork { project: None }),
+            Self::Communication => Some(ActivityCategory::Communication),
+            Self::Distraction => Some(ActivityCategory::Distraction),
+            Self::Uncategorized => Some(ActivityCategory::Uncategorized),
+            Self::Idle => None,
+        }
+    }
+}
+
+impl From<&ActivityCategory> for ActivityLabel {
+    fn from(category: &ActivityCategory) -> Self {
+        match category {
+            ActivityCategory::DeepWork { .. } => Self::DeepWork,
+            ActivityCategory::Communication => Self::Communication,
+            ActivityCategory::Distraction => Self::Distraction,
+            ActivityCategory::Uncategorized => Self::Uncategorized,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityInterval {
+    #[serde(with = "time::serde::rfc3339")]
+    pub start: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub end: OffsetDateTime,
+    pub app: Option<String>,
+    pub project: Option<String>,
+    pub label: ActivityLabel,
+    #[serde(default)]
+    pub is_idle: bool,
+    pub rule_label: ActivityLabel,
+    #[serde(default)]
+    pub embedding_label: Option<ActivityLabel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_observation: Option<TabObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_domain: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corrected_label: Option<ActivityLabel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_rule_label: Option<ActivityLabel>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputSample {
+    #[serde(with = "time::serde::rfc3339")]
+    pub end: OffsetDateTime,
+    pub duration_ms: u64,
+    pub keys: u64,
+    pub clicks: u64,
+    pub moves: u64,
+}
+
 /// Итоговый аналитический отчет за запрошенный период.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AnalyticsReport {
@@ -155,6 +249,10 @@ pub struct AnalyticsReport {
     pub projects: Vec<ProjectBreakdown>,
     pub overall_human_confidence: f64,
     pub verdicts: Vec<DetectorVerdict>,
+    #[serde(default)]
+    pub intervals: Vec<ActivityInterval>,
+    #[serde(default)]
+    pub input_samples: Vec<InputSample>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

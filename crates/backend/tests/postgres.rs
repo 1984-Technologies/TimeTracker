@@ -1,6 +1,8 @@
 use sqlx::PgPool;
 use time::OffsetDateTime;
-use timetracker_backend::{BackendError, dashboard::TimeRange, repositories::*};
+use timetracker_backend::{
+    BackendError, analytics::ClassifierMode, dashboard::TimeRange, repositories::*,
+};
 use timetracker_model::auth::DeviceApprovalRequest;
 use timetracker_model::*;
 use tokio::sync::Mutex;
@@ -448,6 +450,7 @@ async fn postgres_analytics_reconstructs_timeline_and_reads_input_summaries() {
                 start: base,
                 end: base + time::Duration::seconds(120),
             },
+            ClassifierMode::Rules,
         )
         .await
         .unwrap();
@@ -457,6 +460,13 @@ async fn postgres_analytics_reconstructs_timeline_and_reads_input_summaries() {
     assert_eq!(report.deep_work_ms, 80_000);
     assert_eq!(report.idle_time_ms, 40_000);
     assert_eq!(report.overall_human_confidence, 1.0);
+    assert_eq!(report.input_samples.len(), 1);
+    let input = &report.input_samples[0];
+    assert_eq!(input.end, base + time::Duration::seconds(10));
+    assert_eq!(
+        (input.duration_ms, input.keys, input.clicks, input.moves),
+        (10_000, 45, 2, 18)
+    );
 
     sqlx::query("DELETE FROM events WHERE user_id = $1")
         .bind(user.0)
@@ -473,4 +483,245 @@ async fn postgres_analytics_reconstructs_timeline_and_reads_input_summaries() {
         .execute(&pool)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated TEST_DATABASE_URL"]
+async fn postgres_tab_corrections_are_scoped_persisted_and_undoable() {
+    use std::sync::Arc;
+    use timetracker_backend::analytics::{
+        ActivityLabel, AnalyticsEngine, TabObservation, TelemetrySource,
+    };
+
+    let _guard = DB_TEST_LOCK.lock().await;
+    let pool = connect_and_init().await;
+    let user = UserId(Uuid::new_v4());
+    let other = UserId(Uuid::new_v4());
+    let device = DeviceId(Uuid::new_v4());
+    sqlx::query("INSERT INTO users (id, name) VALUES ($1, 'Correction owner'), ($2, 'Other')")
+        .bind(user.0)
+        .bind(other.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO devices (id, user_id, credential_hash) VALUES ($1, $2, $3)")
+        .bind(device.0)
+        .bind(user.0)
+        .bind(sample_hash('d'))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let start = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
+    let observation = TabObservation {
+        device_id: device,
+        event_id: EventId(Uuid::new_v4()),
+    };
+    let focus_id = EventId(Uuid::new_v4());
+    PostgresEventRepository::new(pool.clone())
+        .insert_batch(
+            user,
+            &[
+                Event {
+                    id: EventId(Uuid::new_v4()),
+                    device_id: device,
+                    occurred_at: start - time::Duration::seconds(3),
+                    kind: EventKind::Heartbeat,
+                },
+                Event {
+                    id: observation.event_id,
+                    device_id: device,
+                    occurred_at: start - time::Duration::seconds(2),
+                    kind: EventKind::Observation(ObservationKind::ActiveBrowserTabChanged {
+                        source_id: "test-browser".into(),
+                        window_id: 1,
+                        tab_id: 2,
+                        title: Some("Example PR".into()),
+                        domain: Some("github.com".into()),
+                        embedding_gemma_2: vec![],
+                    }),
+                },
+                Event {
+                    id: focus_id,
+                    device_id: device,
+                    occurred_at: start - time::Duration::seconds(1),
+                    kind: EventKind::Observation(ObservationKind::BrowserWindowFocusChanged {
+                        source_id: "test-browser".into(),
+                        window_id: Some(1),
+                        focused: true,
+                    }),
+                },
+            ],
+        )
+        .await
+        .unwrap();
+
+    let source = Arc::new(PostgresTelemetrySource::new(pool.clone()));
+    assert!(
+        !source
+            .set_tab_correction(other, observation, Some(ActivityLabel::Communication))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !source
+            .set_tab_correction(
+                user,
+                TabObservation {
+                    event_id: focus_id,
+                    ..observation
+                },
+                Some(ActivityLabel::Communication)
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        source
+            .set_tab_correction(user, observation, Some(ActivityLabel::Distraction))
+            .await
+            .unwrap()
+    );
+    assert!(
+        source
+            .set_tab_correction(user, observation, Some(ActivityLabel::Communication))
+            .await
+            .unwrap()
+    );
+    let corrections = source.tab_corrections(user).await.unwrap();
+    assert_eq!(corrections.len(), 1);
+    assert!(corrections[0].embedding.is_empty());
+    assert_eq!(corrections[0].label, ActivityLabel::Communication);
+    assert!(source.tab_corrections(other).await.unwrap().is_empty());
+
+    let engine = AnalyticsEngine::with_defaults(source.clone());
+    let end = start + time::Duration::seconds(30);
+    for mode in [ClassifierMode::Rules, ClassifierMode::Embeddings] {
+        let report = engine.analyze_user(user, start, end, mode).await.unwrap();
+        assert_eq!(report.communication_ms, 30_000);
+        assert_eq!(report.intervals[0].rule_label, ActivityLabel::DeepWork);
+        assert_eq!(
+            report.intervals[0].corrected_label,
+            Some(ActivityLabel::Communication)
+        );
+        assert_eq!(report.intervals[0].tab_observation, Some(observation));
+    }
+
+    assert!(
+        source
+            .set_tab_correction(user, observation, None)
+            .await
+            .unwrap()
+    );
+    assert!(
+        source
+            .set_tab_correction(user, observation, None)
+            .await
+            .unwrap()
+    );
+    let report = engine
+        .analyze_user(user, start, end, ClassifierMode::Rules)
+        .await
+        .unwrap();
+    assert_eq!(report.deep_work_ms, 30_000);
+    assert_eq!(report.intervals[0].corrected_label, None);
+    let report = engine
+        .analyze_user(user, start, end, ClassifierMode::Embeddings)
+        .await
+        .unwrap();
+    assert_eq!(report.uncategorized_ms, 30_000);
+    assert_eq!(report.deep_work_ms, 0);
+
+    let desktop = TabObservation {
+        device_id: device,
+        event_id: EventId(Uuid::new_v4()),
+    };
+    let at = end + time::Duration::seconds(1);
+    let model: serde_json::Value =
+        serde_json::from_str(include_str!("../src/analytics/activity_head.json")).unwrap();
+    let vector: Vec<i16> = model["weights"][0]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|weight| (weight.as_f64().unwrap() * 1000.0).round() as i16)
+        .collect();
+    PostgresEventRepository::new(pool)
+        .insert_batch(
+            user,
+            &[Event {
+                id: desktop.event_id,
+                device_id: device,
+                occurred_at: at,
+                kind: EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                    app_id: "org.telegram.desktop".into(),
+                    title: Some("Project chat".into()),
+                    embedding_gemma_2: vector.clone(),
+                }),
+            }],
+        )
+        .await
+        .unwrap();
+    let to = at + time::Duration::seconds(10);
+    let report = engine
+        .analyze_user(user, at, to, ClassifierMode::Embeddings)
+        .await
+        .unwrap();
+    assert_eq!(report.communication_ms, 10_000);
+    assert_eq!(report.intervals[0].tab_observation, Some(desktop));
+    let report = engine
+        .analyze_user(user, at, to, ClassifierMode::Rules)
+        .await
+        .unwrap();
+    assert_eq!(report.communication_ms, 10_000);
+
+    engine
+        .set_app_rule(
+            user,
+            " ORG.TELEGRAM.DESKTOP ",
+            Some(ActivityLabel::DeepWork),
+        )
+        .await
+        .unwrap();
+    assert!(source.app_rules(other).await.unwrap().is_empty());
+    for mode in [ClassifierMode::Rules, ClassifierMode::Embeddings] {
+        let report = engine.analyze_user(user, at, to, mode).await.unwrap();
+        assert_eq!(report.deep_work_ms, 10_000);
+        assert_eq!(
+            report.intervals[0].app_rule_label,
+            Some(ActivityLabel::DeepWork)
+        );
+    }
+    assert!(
+        source
+            .set_tab_correction(user, desktop, Some(ActivityLabel::Distraction))
+            .await
+            .unwrap()
+    );
+    let feedback = source.tab_corrections(user).await.unwrap();
+    assert_eq!(feedback[0].embedding, vector);
+    for mode in [ClassifierMode::Rules, ClassifierMode::Embeddings] {
+        let report = engine.analyze_user(user, at, to, mode).await.unwrap();
+        assert_eq!(report.distraction_ms, 10_000);
+    }
+    assert!(
+        source
+            .set_tab_correction(user, desktop, None)
+            .await
+            .unwrap()
+    );
+    let report = engine
+        .analyze_user(user, at, to, ClassifierMode::Rules)
+        .await
+        .unwrap();
+    assert_eq!(report.deep_work_ms, 10_000);
+
+    engine
+        .set_app_rule(user, "org.telegram.desktop", None)
+        .await
+        .unwrap();
+    let report = engine
+        .analyze_user(user, at, to, ClassifierMode::Rules)
+        .await
+        .unwrap();
+    assert_eq!(report.communication_ms, 10_000);
 }

@@ -2,6 +2,7 @@ pub mod classifier;
 pub mod detectors;
 pub mod model;
 pub mod ports;
+mod semantic;
 pub mod timeline;
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
@@ -10,8 +11,9 @@ use time::OffsetDateTime;
 use timetracker_model::UserId;
 
 pub use model::{
-    ActivityCategory, ActivitySegment, AnalyticsError, AnalyticsReport, AnomalyFlag,
-    DetectorVerdict, InputBucket, KinematicFeatures, ProjectBreakdown, TelemetryEvent,
+    ActivityCategory, ActivityInterval, ActivityLabel, ActivitySegment, AnalyticsError,
+    AnalyticsReport, AnomalyFlag, ClassifierMode, DetectorVerdict, InputBucket, InputSample,
+    KinematicFeatures, ProjectBreakdown, TabCorrection, TabObservation, TelemetryEvent,
     TelemetryKind, WorkContext,
 };
 pub use ports::{ActivityClassifier, AuthenticityDetector, TelemetrySource};
@@ -22,6 +24,48 @@ pub struct AnalyticsEngine {
     source: Arc<dyn TelemetrySource>,
     classifier: Arc<dyn ActivityClassifier>,
     detectors: Vec<Arc<dyn AuthenticityDetector>>,
+}
+
+struct ReportClassifier<'a> {
+    mode: ClassifierMode,
+    rules: &'a dyn ActivityClassifier,
+    calibration: &'a semantic::Calibration,
+    app_rules: &'a HashMap<String, ActivityLabel>,
+}
+
+impl ActivityClassifier for ReportClassifier<'_> {
+    fn classify(&self, context: &WorkContext) -> ActivityCategory {
+        let category = self
+            .calibration
+            .manual_category(context)
+            .or_else(|| app_rule(self.app_rules, &context.app_id).and_then(ActivityLabel::category))
+            .unwrap_or_else(|| match self.mode {
+                ClassifierMode::Rules => self.rules.classify(context),
+                ClassifierMode::Embeddings => {
+                    let desktop = classifier::classify_desktop(
+                        &context.app_id,
+                        context.window_title.as_deref(),
+                    );
+                    if desktop != ActivityCategory::Uncategorized {
+                        return desktop;
+                    }
+                    self.calibration
+                        .personal_prediction(context)
+                        .or_else(|| semantic::classify(&context.embedding_gemma_2))
+                        .unwrap_or(ActivityCategory::Uncategorized)
+                }
+            });
+        if let ActivityCategory::DeepWork { project: None } = &category
+            && let ActivityCategory::DeepWork {
+                project: Some(project),
+            } = self.rules.classify(context)
+        {
+            return ActivityCategory::DeepWork {
+                project: Some(project),
+            };
+        }
+        category
+    }
 }
 
 impl AnalyticsEngine {
@@ -42,6 +86,7 @@ impl AnalyticsEngine {
         user_id: UserId,
         start: OffsetDateTime,
         end: OffsetDateTime,
+        mode: ClassifierMode,
     ) -> Result<AnalyticsReport, AnalyticsError> {
         if start > end {
             return Err(AnalyticsError::InvalidRange(
@@ -66,6 +111,8 @@ impl AnalyticsEngine {
                 projects: Vec::new(),
                 overall_human_confidence: 1.0,
                 verdicts: Vec::new(),
+                intervals: Vec::new(),
+                input_samples: Vec::new(),
             });
         }
 
@@ -73,9 +120,45 @@ impl AnalyticsEngine {
             .source
             .fetch_stream(user_id, start, effective_end)
             .await?;
+        let input_samples = events
+            .iter()
+            .filter_map(|event| match &event.kind {
+                TelemetryKind::InputSummary(bucket)
+                    if event.occurred_at >= start
+                        && event.occurred_at <= effective_end
+                        && !bucket.duration.is_zero() =>
+                {
+                    Some(InputSample {
+                        end: bucket.occurred_at,
+                        duration_ms: duration_to_ms(bucket.duration),
+                        keys: bucket.keypress_count,
+                        clicks: bucket.mouse_click_count,
+                        moves: bucket.mouse_move_count,
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        let corrections = self.source.tab_corrections(user_id).await?;
+        let calibration = if corrections.is_empty() {
+            semantic::Calibration::default()
+        } else {
+            tokio::task::spawn_blocking(move || {
+                semantic::Calibration::from_corrections(corrections)
+            })
+            .await
+            .map_err(|err| AnalyticsError::Source(err.to_string()))?
+        };
+        let app_rules: HashMap<_, _> = self.source.app_rules(user_id).await?.into_iter().collect();
+        let classifier = ReportClassifier {
+            mode,
+            rules: self.classifier.as_ref(),
+            calibration: &calibration,
+            app_rules: &app_rules,
+        };
         let coverage = timeline::heartbeat_coverage(&events, start, effective_end);
         let segments = timeline::clip_to_heartbeat_coverage(
-            build_timeline(events, start, effective_end, self.classifier.as_ref()),
+            build_timeline(events, start, effective_end, &classifier),
             &coverage,
         );
         let mut active_work = Duration::ZERO;
@@ -86,7 +169,7 @@ impl AnalyticsEngine {
         let mut uncategorized = Duration::ZERO;
 
         let mut context_switches: u32 = 0;
-        let mut prev_active_context: Option<&WorkContext> = None;
+        let mut previously_focused = false;
         let mut previous_end = start;
 
         let mut focus_streaks_ms: Vec<u64> = Vec::new();
@@ -110,7 +193,7 @@ impl AnalyticsEngine {
                     longest_deep_streak = current_deep_streak;
                 }
                 current_deep_streak = Duration::ZERO;
-                prev_active_context = None;
+                previously_focused = false;
             }
             previous_end = seg.end;
             if seg.is_idle {
@@ -156,20 +239,20 @@ impl AnalyticsEngine {
                 }
             }
 
-            match (prev_active_context, seg.context.as_ref()) {
-                (Some(prev), Some(curr)) if is_context_switch(prev, curr) => {
+            let focused = matches!(
+                seg.category,
+                ActivityCategory::DeepWork { .. } | ActivityCategory::Communication
+            );
+            if focused {
+                current_streak += dur;
+            } else if previously_focused {
+                if seg.category == ActivityCategory::Distraction {
                     context_switches += 1;
-                    if !current_streak.is_zero() {
-                        focus_streaks_ms.push(duration_to_ms(current_streak));
-                    }
-                    current_streak = dur;
                 }
-                _ => {
-                    current_streak += dur;
-                }
+                focus_streaks_ms.push(duration_to_ms(current_streak));
+                current_streak = Duration::ZERO;
             }
-
-            prev_active_context = seg.context.as_ref();
+            previously_focused = focused;
         }
 
         if !current_streak.is_zero() {
@@ -183,6 +266,7 @@ impl AnalyticsEngine {
 
         let mut projects: Vec<ProjectBreakdown> = project_totals
             .into_values()
+            .filter(|(_, duration)| *duration >= Duration::from_secs(1))
             .map(|(project, duration)| ProjectBreakdown {
                 project,
                 duration_ms: duration_to_ms(duration),
@@ -216,7 +300,31 @@ impl AnalyticsEngine {
             projects,
             overall_human_confidence,
             verdicts,
+            intervals: activity_intervals(&segments, &calibration, &app_rules),
+            input_samples,
         })
+    }
+
+    pub async fn set_app_rule(
+        &self,
+        user_id: UserId,
+        app_id: &str,
+        label: Option<ActivityLabel>,
+    ) -> Result<(), AnalyticsError> {
+        self.source
+            .set_app_rule(user_id, &app_id.trim().to_ascii_lowercase(), label)
+            .await
+    }
+
+    pub async fn set_tab_correction(
+        &self,
+        user_id: UserId,
+        observation: TabObservation,
+        label: Option<ActivityLabel>,
+    ) -> Result<bool, AnalyticsError> {
+        self.source
+            .set_tab_correction(user_id, observation, label)
+            .await
     }
 
     pub fn with_defaults(source: Arc<dyn TelemetrySource>) -> Self {
@@ -226,6 +334,74 @@ impl AnalyticsEngine {
             detectors::default_detectors(),
         )
     }
+}
+
+fn activity_intervals(
+    segments: &[ActivitySegment],
+    calibration: &semantic::Calibration,
+    app_rules: &HashMap<String, ActivityLabel>,
+) -> Vec<ActivityInterval> {
+    let mut intervals: Vec<ActivityInterval> = Vec::new();
+    for segment in segments {
+        let context = segment.context.as_ref();
+        let label = ActivityLabel::from(&segment.category);
+        let project = match &segment.category {
+            ActivityCategory::DeepWork { project } => project.clone(),
+            _ => None,
+        };
+        let app = context.map(|context| context.app_id.clone());
+        let app_rule_label = app.as_deref().and_then(|app| app_rule(app_rules, app));
+        let rule_label = app_rule_label.unwrap_or_else(|| {
+            context.map_or(label, |context| {
+                ActivityLabel::from(&classifier::classify_rules(context))
+            })
+        });
+        let embedding_label = context
+            .and_then(|context| {
+                calibration
+                    .personal_prediction(context)
+                    .or_else(|| semantic::classify(&context.embedding_gemma_2))
+            })
+            .as_ref()
+            .map(ActivityLabel::from);
+        let tab_observation = context.and_then(|context| context.tab_observation);
+        let corrected_label = context.and_then(|context| calibration.correction(context));
+        if let Some(previous) = intervals.last_mut()
+            && previous.end == segment.start
+            && previous.app == app
+            && previous.project == project
+            && previous.label == label
+            && previous.is_idle == segment.is_idle
+            && previous.rule_label == rule_label
+            && previous.embedding_label == embedding_label
+            && previous.tab_observation == tab_observation
+            && previous.corrected_label == corrected_label
+        {
+            previous.end = segment.end;
+        } else {
+            intervals.push(ActivityInterval {
+                start: segment.start,
+                end: segment.end,
+                app,
+                project,
+                label,
+                is_idle: segment.is_idle,
+                rule_label,
+                embedding_label,
+                tab_observation,
+                tab_title: context.and_then(|context| {
+                    context
+                        .browser_title
+                        .clone()
+                        .or_else(|| context.window_title.clone())
+                }),
+                tab_domain: context.and_then(|context| context.browser_domain.clone()),
+                corrected_label,
+                app_rule_label,
+            });
+        }
+    }
+    intervals
 }
 
 fn duration_to_ms(duration: Duration) -> u64 {
@@ -262,14 +438,11 @@ fn aggregate_confidence(verdicts: &[DetectorVerdict]) -> f64 {
     0.7 * min_score + 0.3 * mean_score
 }
 
-fn is_context_switch(prev: &WorkContext, curr: &WorkContext) -> bool {
-    if prev.app_id != curr.app_id {
-        return true;
+fn app_rule(rules: &HashMap<String, ActivityLabel>, app_id: &str) -> Option<ActivityLabel> {
+    if rules.is_empty() {
+        return None;
     }
-    match (&prev.browser_domain, &curr.browser_domain) {
-        (Some(a), Some(b)) => a != b,
-        _ => false,
-    }
+    rules.get(&app_id.trim().to_ascii_lowercase()).copied()
 }
 
 #[cfg(test)]
@@ -310,6 +483,8 @@ mod tests {
                 device_id: dev,
                 occurred_at: ts(0),
                 kind: TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Arc::default(),
                     app_id: "jetbrains-rustrover".to_owned(),
                     title: Some("TimeTracker – mod.rs".to_owned()),
                 },
@@ -318,14 +493,18 @@ mod tests {
                 device_id: dev,
                 occurred_at: ts(30),
                 kind: TelemetryKind::WindowFocus {
-                    app_id: "org.mozilla.firefox".to_owned(),
-                    title: Some("1984-technologies/timetracker: Docs — Mozilla Firefox".to_owned()),
+                    observation: None,
+                    embedding_gemma_2: Arc::default(),
+                    app_id: "code".to_owned(),
+                    title: Some("timeline.rs — TimeTracker — Visual Studio Code".to_owned()),
                 },
             },
             TelemetryEvent {
                 device_id: dev,
                 occurred_at: ts(60),
                 kind: TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Arc::default(),
                     app_id: "jetbrains-rustrover".to_owned(),
                     title: Some("TimeTracker – classifier.rs".to_owned()),
                 },
@@ -334,12 +513,12 @@ mod tests {
 
         let engine = AnalyticsEngine::with_defaults(Arc::new(StaticSource(events)));
         let report = engine
-            .analyze_user(UserId(Uuid::new_v4()), ts(0), ts(90))
+            .analyze_user(UserId(Uuid::new_v4()), ts(0), ts(90), ClassifierMode::Rules)
             .await
             .unwrap();
 
         assert_eq!(report.deep_work_ms, 90_000);
-        assert_eq!(report.median_focus_streak_ms, 30_000);
+        assert_eq!(report.median_focus_streak_ms, 90_000);
         assert_eq!(report.longest_deep_work_streak_ms, 90_000);
         assert_eq!(
             report.projects,
@@ -359,6 +538,8 @@ mod tests {
             kind,
         };
         let focus = TelemetryKind::WindowFocus {
+            observation: None,
+            embedding_gemma_2: Arc::default(),
             app_id: "jetbrains-rustrover".into(),
             title: Some("Example – main.rs".into()),
         };
@@ -371,16 +552,72 @@ mod tests {
         ]));
         let engine = AnalyticsEngine::with_defaults(source);
         let user = UserId(Uuid::new_v4());
-        let report = engine.analyze_user(user, ts(0), ts(300)).await.unwrap();
+        let report = engine
+            .analyze_user(user, ts(0), ts(300), ClassifierMode::Rules)
+            .await
+            .unwrap();
         assert_eq!(report.active_work_ms, 95_000);
         assert_eq!(report.deep_work_ms, 95_000);
         assert_eq!(report.idle_time_ms, 65_000);
         assert_eq!(report.total_tracked_ms, 160_000);
         assert_eq!(report.longest_deep_work_streak_ms, 60_000);
+        assert_eq!(report.intervals[0].end, ts(60));
+        assert_eq!(report.intervals[1].start, ts(200));
+        let idle = &report.intervals[2];
+        assert_eq!(idle.start, ts(235));
+        assert!(idle.is_idle);
+        assert_eq!(idle.app.as_deref(), Some("jetbrains-rustrover"));
+        assert_eq!(idle.label, ActivityLabel::DeepWork);
+        assert_eq!(idle.project.as_deref(), Some("Example"));
 
         let offline = AnalyticsEngine::with_defaults(Arc::new(StaticSource(vec![event(0, focus)])));
-        let report = offline.analyze_user(user, ts(0), ts(300)).await.unwrap();
+        let report = offline
+            .analyze_user(user, ts(0), ts(300), ClassifierMode::Rules)
+            .await
+            .unwrap();
         assert_eq!(report.total_tracked_ms, 0);
+        assert!(report.intervals.is_empty());
+    }
+
+    #[tokio::test]
+    async fn counts_only_direct_switches_from_focus_into_distraction() {
+        let dev = DeviceId(Uuid::nil());
+        let mut events = vec![TelemetryEvent {
+            device_id: dev,
+            occurred_at: ts(0),
+            kind: TelemetryKind::Heartbeat,
+        }];
+        for (seconds, app) in [
+            (0, "ChatGPT"),
+            (20, "org.telegram.desktop"),
+            (30, "Spotify"),
+            (31, "vlc"),
+            (40, "code"),
+            (55, "unknown"),
+            (60, "Spotify"),
+        ] {
+            events.push(TelemetryEvent {
+                device_id: dev,
+                occurred_at: ts(seconds),
+                kind: TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Arc::default(),
+                    app_id: app.into(),
+                    title: Some("A title mentioning Zoom".into()),
+                },
+            });
+        }
+        let engine = AnalyticsEngine::with_defaults(Arc::new(StaticSource(events)));
+        for mode in [ClassifierMode::Rules, ClassifierMode::Embeddings] {
+            let report = engine
+                .analyze_user(UserId(Uuid::nil()), ts(0), ts(65), mode)
+                .await
+                .unwrap();
+            assert_eq!(report.context_switches, 1);
+            assert_eq!(report.median_focus_streak_ms, 22_500);
+            assert_eq!(report.deep_work_ms, 35_000);
+            assert_eq!(report.uncategorized_ms, 5_000);
+        }
     }
 
     #[tokio::test]
@@ -396,6 +633,8 @@ mod tests {
                 device_id: dev,
                 occurred_at: ts(0),
                 kind: TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Arc::default(),
                     app_id: "org.telegram.desktop".to_owned(),
                     title: Some("Chat – (100)".to_owned()),
                 },
@@ -404,6 +643,8 @@ mod tests {
                 device_id: dev,
                 occurred_at: ts(10),
                 kind: TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Arc::default(),
                     app_id: "org.telegram.desktop".to_owned(),
                     title: Some("(1) Chat – (101)".to_owned()),
                 },
@@ -412,6 +653,8 @@ mod tests {
                 device_id: dev,
                 occurred_at: ts(30),
                 kind: TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Arc::default(),
                     app_id: "jetbrains-rustrover".to_owned(),
                     title: Some("TimeTracker – mod.rs".to_owned()),
                 },
@@ -420,12 +663,46 @@ mod tests {
 
         let engine = AnalyticsEngine::with_defaults(Arc::new(StaticSource(events)));
         let report = engine
-            .analyze_user(UserId(Uuid::new_v4()), ts(0), ts(60))
+            .analyze_user(UserId(Uuid::new_v4()), ts(0), ts(60), ClassifierMode::Rules)
             .await
             .unwrap();
 
-        // Только 1 реальное переключение: Telegram -> RustRover
-        assert_eq!(report.context_switches, 1);
-        assert_eq!(report.median_focus_streak_ms, 30_000);
+        assert_eq!(report.context_switches, 0);
+        assert_eq!(report.median_focus_streak_ms, 60_000);
+        assert_eq!(
+            report.intervals,
+            vec![
+                ActivityInterval {
+                    start: ts(0),
+                    end: ts(30),
+                    app: Some("org.telegram.desktop".into()),
+                    project: None,
+                    label: ActivityLabel::Communication,
+                    is_idle: false,
+                    rule_label: ActivityLabel::Communication,
+                    embedding_label: None,
+                    tab_observation: None,
+                    tab_title: Some("Chat – (100)".into()),
+                    tab_domain: None,
+                    corrected_label: None,
+                    app_rule_label: None,
+                },
+                ActivityInterval {
+                    start: ts(30),
+                    end: ts(60),
+                    app: Some("jetbrains-rustrover".into()),
+                    project: Some("TimeTracker".into()),
+                    label: ActivityLabel::DeepWork,
+                    is_idle: false,
+                    rule_label: ActivityLabel::DeepWork,
+                    embedding_label: None,
+                    tab_observation: None,
+                    tab_title: Some("TimeTracker – mod.rs".into()),
+                    tab_domain: None,
+                    corrected_label: None,
+                    app_rule_label: None,
+                },
+            ]
+        );
     }
 }
