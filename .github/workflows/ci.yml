@@ -38,7 +38,7 @@ jobs:
       - name: Install Client Build Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libinput-dev libudev-dev libwebkit2gtk-4.1-dev libxdo-dev
+          sudo apt-get install -y pkg-config libdbus-1-dev libinput-dev libudev-dev libwebkit2gtk-4.1-dev libxdo-dev
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -135,7 +135,7 @@ jobs:
       - name: Install Client Build Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libinput-dev libudev-dev libwebkit2gtk-4.1-dev libxdo-dev
+          sudo apt-get install -y pkg-config libdbus-1-dev libinput-dev libudev-dev libwebkit2gtk-4.1-dev libxdo-dev
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
