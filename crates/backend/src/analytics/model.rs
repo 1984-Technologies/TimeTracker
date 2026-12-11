@@ -1,0 +1,163 @@
+use std::{fmt, time::Duration};
+
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+use timetracker_model::DeviceId;
+
+/// Нормализованное событие для аналитического движка.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TelemetryEvent {
+    pub device_id: DeviceId,
+    pub occurred_at: OffsetDateTime,
+    pub kind: TelemetryKind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TelemetryKind {
+    /// Старт/остановка коллектора или переход ОС в сон/из сна.
+    SessionBoundary { active: bool },
+    /// Изменение состояния простоя ОС.
+    IdleState { is_idle: bool },
+    /// Смена активного окна ОС.
+    WindowFocus {
+        app_id: String,
+        title: Option<String>,
+    },
+    /// Смена активной вкладки или её заголовка в браузере (на вырост для #32/#58).
+    BrowserTab {
+        source_id: String,
+        window_id: i64,
+        tab_id: i64,
+        title: Option<String>,
+        domain: Option<String>,
+    },
+    /// Фокус окна браузера.
+    BrowserFocus { source_id: String, focused: bool },
+    /// Агрегированный срез ввода за окно (по умолчанию 10 секунд).
+    InputSummary(InputBucket),
+}
+
+/// 10-секундный срез активности мыши и клавиатуры.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InputBucket {
+    pub occurred_at: OffsetDateTime,
+    pub duration: Duration,
+    pub keypress_count: u64,
+    pub mouse_click_count: u64,
+    pub mouse_move_count: u64,
+    pub kinematics: Option<KinematicFeatures>,
+}
+
+/// Кинематические признаки траекторий курсора за интервал бакета.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KinematicFeatures {
+    pub trajectory_count: u32,
+    /// Средняя пропускная способность по закону Фиттса: ID_e / MT (бит/с).
+    pub mean_throughput_bps: f64,
+    /// Дисперсия пропускной способности (стремится к 0 при зацикленном реплее).
+    pub throughput_variance: f64,
+    /// Асимметрия профиля скорости: t_peak / MT (у человека ~0.25–0.40).
+    pub mean_velocity_asymmetry: f64,
+    /// Коэффициент извилистости: реальная длина пути / прямая дистанция (L / A).
+    pub mean_straightness_ratio: f64,
+    /// Средняя пауза зрительной доводки перед кликом (мс).
+    pub mean_pre_click_hover_ms: f64,
+    /// Вытянутость облака кликов вдоль вектора подхода (модель Grossman & Balakrishnan).
+    pub approach_angle_alignment: f64,
+}
+
+/// Контекст работы пользователя в конкретный момент времени.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WorkContext {
+    pub app_id: String,
+    pub window_title: Option<String>,
+    pub browser_domain: Option<String>,
+    pub browser_title: Option<String>,
+}
+
+/// Категория активности.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ActivityCategory {
+    DeepWork { project: Option<String> },
+    Communication,
+    Distraction,
+    Uncategorized,
+}
+
+/// Непрерывный отрезок времени с восстановленным контекстом и привязанными бакетами ввода.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActivitySegment {
+    pub start: OffsetDateTime,
+    pub end: OffsetDateTime,
+    pub is_idle: bool,
+    pub context: Option<WorkContext>,
+    pub category: ActivityCategory,
+    pub buckets: Vec<InputBucket>,
+}
+
+impl ActivitySegment {
+    pub fn duration(&self) -> Duration {
+        (self.end - self.start).try_into().unwrap_or(Duration::ZERO)
+    }
+}
+
+/// Результат работы одного независимого детектора достоверности.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DetectorVerdict {
+    pub detector: String,
+    /// Оценка естественности поведения: 0.0 (бот/имитация) .. 1.0 (живой человек).
+    pub human_confidence: f64,
+    pub flags: Vec<AnomalyFlag>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnomalyFlag {
+    #[serde(with = "time::serde::rfc3339")]
+    pub start: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub end: OffsetDateTime,
+    pub code: String,
+    pub description: String,
+}
+
+/// Накопленное время по конкретному проекту внутри DeepWork.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectBreakdown {
+    pub project: String,
+    pub duration_ms: u64,
+}
+
+/// Итоговый аналитический отчет за запрошенный период.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnalyticsReport {
+    pub total_tracked_ms: u64,
+    pub active_work_ms: u64,
+    pub idle_time_ms: u64,
+    pub deep_work_ms: u64,
+    pub communication_ms: u64,
+    pub distraction_ms: u64,
+    pub uncategorized_ms: u64,
+    pub context_switches: u32,
+    pub median_focus_streak_ms: u64,
+    pub longest_deep_work_streak_ms: u64,
+    pub projects: Vec<ProjectBreakdown>,
+    pub overall_human_confidence: f64,
+    pub verdicts: Vec<DetectorVerdict>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnalyticsError {
+    InvalidRange(String),
+    Source(String),
+}
+
+impl fmt::Display for AnalyticsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidRange(msg) => write!(f, "invalid time range: {msg}"),
+            Self::Source(msg) => write!(f, "telemetry source error: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for AnalyticsError {}
