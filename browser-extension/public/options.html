@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Pair browser · TimeTracker</title>
+    <link rel="stylesheet" href="options.css">
+    <script defer src="options.js"></script>
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"/>
+            <path d="M12 6v6h4"/>
+          </svg>
+        </span>
+        <span>TimeTracker</span>
+      </div>
+    </header>
+    <main>
+      <header class="setup-heading">
+        <h1 id="setup-title">Connect your browser</h1>
+        <div class="connection" aria-live="polite" aria-atomic="true">
+          <span id="status" data-state="not_paired">Not paired</span>
+          <span id="status-detail"></span>
+        </div>
+      </header>
+      <form id="pairing" aria-labelledby="setup-title" novalidate>
+        <div class="row token-row">
+          <label for="token">Pairing token</label>
+          <div class="field token-field">
+            <input id="token" type="password" placeholder="Paste from TimeTracker" aria-describedby="error" autocomplete="off" autocapitalize="off" spellcheck="false">
+            <button id="reveal" type="button" aria-controls="token" aria-pressed="false">Show</button>
+          </div>
+        </div>
+        <div class="row port-row">
+          <label for="port">Local client port</label>
+          <div class="field port-field">
+            <input id="port" type="number" min="1" max="65535" step="1" value="50052" aria-describedby="error">
+          </div>
+        </div>
+        <label class="row checkbox-row">
+          <span>Include active tab titles</span>
+          <input id="titles" type="checkbox">
+        </label>
+        <p id="error" role="alert"></p>
+        <p id="notice" role="status"></p>
+        <div class="actions">
+          <button id="retry" type="button" disabled>Retry connection</button>
+          <button id="forget" type="button" disabled>Forget token</button>
+          <button class="primary" type="submit">Save and connect</button>
+        </div>
+      </form>
+    </main>
+  </body>
+</html>
