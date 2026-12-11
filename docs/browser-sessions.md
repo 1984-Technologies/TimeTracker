@@ -131,3 +131,9 @@ Collection shutdown, disappearance of the shutdown sender, or closure of the
 output receiver stops the adapter, including while a socket write is blocked.
 No observation drain or delivery retry delays shutdown. The owned task must
 drop its adapter when it returns so the underlying connection is released.
+
+A matching application pong also records a `BrowserActivity` sensor heartbeat
+for the installation. A listening port alone does not count as a live browser
+sensor. Other desktop adapters send heartbeats every 30 seconds while available.
+The dashboard groups heartbeats by output type and treats them as stale after
+90 seconds.

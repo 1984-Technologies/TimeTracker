@@ -8,7 +8,9 @@ export type ObservationType =
   | "FocusedApplication"
   | "Keyboard"
   | "MouseClick"
-  | "MouseMove";
+  | "MouseMove"
+  | "BrowserActivity"
+  | "MouseKeyboardActivity";
 
 export type AdapterStatus =
   | "Available"
@@ -18,6 +20,7 @@ export type UserActionKind =
   | "CollectorStarted"
   | "CollectorStopped"
   | "Heartbeat"
+  | { SensorHeartbeat: { observation_type: ObservationType } }
   | { IdleChanged: { idle: boolean } }
   | {
       FocusedApplicationChanged: {

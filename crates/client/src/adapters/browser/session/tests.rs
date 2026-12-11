@@ -243,6 +243,12 @@ async fn heartbeats_require_matching_pongs_even_while_events_arrive() {
     )
     .await;
     fence(&mut session.peer).await;
+    assert!(matches!(
+        session.output.try_recv(),
+        Ok(AdapterOutput::SensorHeartbeat(
+            ObservationType::BrowserActivity
+        ))
+    ));
     tokio::time::advance(HEARTBEAT_INTERVAL).await;
     assert_eq!(control(&mut session.peer).await["type"], "ping");
     send(&mut session.peer, json!({"v":1,"type":"pong","id":"wrong"})).await;

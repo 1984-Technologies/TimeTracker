@@ -1,6 +1,6 @@
 use std::{collections::HashMap, time::Duration};
 
-use time::OffsetDateTime;
+use time::{Duration as TimeDuration, OffsetDateTime};
 
 use super::{
     model::{
@@ -28,6 +28,7 @@ struct TrackerState {
 impl TrackerState {
     fn apply(&mut self, kind: &TelemetryKind) {
         match kind {
+            TelemetryKind::Heartbeat => {}
             TelemetryKind::SessionBoundary { active } => {
                 self.session_active = *active;
                 if !active {
@@ -154,6 +155,7 @@ pub fn build_timeline(
         }
 
         match &event.kind {
+            TelemetryKind::Heartbeat => {}
             TelemetryKind::InputSummary(bucket) => {
                 // Игнорируем полностью пустые тики в простое, но сохраняем реальную активность
                 let is_non_empty = bucket.keypress_count > 0
@@ -195,6 +197,72 @@ pub fn build_timeline(
     );
 
     segments
+}
+
+pub(crate) const HEARTBEAT_TIMEOUT: TimeDuration = TimeDuration::seconds(90);
+
+pub(super) fn heartbeat_coverage(
+    events: &[TelemetryEvent],
+    from: OffsetDateTime,
+    to: OffsetDateTime,
+) -> Vec<(OffsetDateTime, OffsetDateTime)> {
+    let mut heartbeats: Vec<_> = events
+        .iter()
+        .filter(|event| matches!(event.kind, TelemetryKind::Heartbeat))
+        .map(|event| event.occurred_at)
+        .filter(|&at| at < to && at + HEARTBEAT_TIMEOUT > from)
+        .collect();
+    heartbeats.sort_unstable();
+    let mut coverage: Vec<(_, OffsetDateTime)> = Vec::new();
+    for at in heartbeats {
+        let start = at.max(from);
+        let end = (at + HEARTBEAT_TIMEOUT).min(to);
+        if let Some(previous) = coverage.last_mut()
+            && start <= previous.1
+        {
+            previous.1 = end;
+        } else {
+            coverage.push((start, end));
+        }
+    }
+    coverage
+}
+
+pub(super) fn clip_to_heartbeat_coverage(
+    segments: Vec<ActivitySegment>,
+    coverage: &[(OffsetDateTime, OffsetDateTime)],
+) -> Vec<ActivitySegment> {
+    let mut covered = Vec::new();
+    let mut windows = coverage.iter().peekable();
+    for segment in segments {
+        while let Some(&&(from, to)) = windows.peek() {
+            if from >= segment.end {
+                break;
+            }
+            let start = segment.start.max(from);
+            let end = segment.end.min(to);
+            if start < end {
+                covered.push(ActivitySegment {
+                    start,
+                    end,
+                    is_idle: segment.is_idle,
+                    context: segment.context.clone(),
+                    category: segment.category.clone(),
+                    buckets: segment
+                        .buckets
+                        .iter()
+                        .filter(|bucket| bucket.occurred_at > start && bucket.occurred_at <= end)
+                        .cloned()
+                        .collect(),
+                });
+            }
+            if to > segment.end {
+                break;
+            }
+            windows.next();
+        }
+    }
+    covered
 }
 
 fn flush_segment(

@@ -1,4 +1,5 @@
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use tokio::time::Instant;
 
 use time::OffsetDateTime;
 use timetracker_model::{DeviceId, Event, EventId, EventKind};
@@ -34,6 +35,7 @@ impl ClientEventService {
         &self,
         mut outputs: mpsc::Receiver<AdapterOutput>,
     ) -> Result<(), ClientError> {
+        let mut last_heartbeat = HashMap::<_, Instant>::new();
         while let Some(output) = outputs.recv().await {
             match output {
                 AdapterOutput::Observation(observation) => {
@@ -46,6 +48,19 @@ impl ClientEventService {
                             kind: EventKind::Observation(observation.kind),
                         })
                         .await?;
+                }
+                AdapterOutput::SensorHeartbeat(observation_type) => {
+                    let now = Instant::now();
+                    if last_heartbeat
+                        .get(&observation_type)
+                        .is_none_or(|previous| {
+                            now.duration_since(*previous) >= Duration::from_secs(15)
+                        })
+                    {
+                        self.enqueue_kind(EventKind::SensorHeartbeat { observation_type })
+                            .await?;
+                        last_heartbeat.insert(observation_type, now);
+                    }
                 }
                 AdapterOutput::Status {
                     adapter_id,

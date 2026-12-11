@@ -4,6 +4,7 @@ export const eventKindOptions = [
   { value: "CollectorStarted", label: "Collector started" },
   { value: "CollectorStopped", label: "Collector stopped" },
   { value: "Heartbeat", label: "Heartbeat" },
+  { value: "SensorHeartbeat", label: "Sensor heartbeat" },
   { value: "IdleChanged", label: "Idle state changed" },
   { value: "FocusedApplicationChanged", label: "Application changed" },
   { value: "AdapterStatus", label: "Adapter status" },
@@ -13,6 +14,7 @@ export type EventKindName = (typeof eventKindOptions)[number]["value"];
 
 export function actionKindName(kind: UserActionKind): EventKindName {
   if (typeof kind === "string") return kind;
+  if ("SensorHeartbeat" in kind) return "SensorHeartbeat";
   if ("IdleChanged" in kind) return "IdleChanged";
   if ("FocusedApplicationChanged" in kind) return "FocusedApplicationChanged";
   return "AdapterStatus";
@@ -26,26 +28,41 @@ export function sortActionsNewestFirst(actions: UserAction[]): UserAction[] {
 
 export interface SensorStatus {
   observationType: ObservationType;
-  adapterId: string;
+  adapterId?: string;
   available: boolean;
   reason?: string;
   occurredAt: string;
   deviceId: string;
 }
 
-export function deriveSensorStatuses(actions: UserAction[]): SensorStatus[] {
+export function deriveSensorStatuses(actions: UserAction[], now?: number): SensorStatus[] {
   const latestByType = new Map<ObservationType, SensorStatus>();
 
   for (const action of sortActionsNewestFirst(actions)) {
-    if (typeof action.kind === "string" || !("AdapterStatus" in action.kind)) continue;
-
+    if (typeof action.kind === "string") continue;
+    const recentlySeen = now === undefined || now - Date.parse(action.occurred_at) <= 90_000;
+    if ("SensorHeartbeat" in action.kind) {
+      const observationType = action.kind.SensorHeartbeat.observation_type;
+      if (!latestByType.has(observationType)) {
+        latestByType.set(observationType, {
+          observationType,
+          available: recentlySeen,
+          reason: recentlySeen ? undefined : "Heartbeat expired",
+          occurredAt: action.occurred_at,
+          deviceId: action.device_id,
+        });
+      }
+      continue;
+    }
+    if (!("AdapterStatus" in action.kind)) continue;
     const adapter = action.kind.AdapterStatus;
     if (latestByType.has(adapter.observation_type)) continue;
 
     latestByType.set(adapter.observation_type, {
       observationType: adapter.observation_type,
       adapterId: adapter.adapter_id,
-      available: adapter.status === "Available",
+      available: adapter.status === "Available" && recentlySeen &&
+        (now === undefined || adapter.observation_type !== "BrowserActivity"),
       reason:
         adapter.status === "Available" ? undefined : adapter.status.Unavailable.reason,
       occurredAt: action.occurred_at,

@@ -306,6 +306,7 @@ async fn handle_child_output(
     output: &mpsc::Sender<AdapterOutput>,
 ) -> ChildOutputResult {
     match event {
+        AdapterOutput::SensorHeartbeat(_) => ChildOutputResult::Continue,
         AdapterOutput::Observation(observation) => {
             window.record(&observation);
             ChildOutputResult::Continue

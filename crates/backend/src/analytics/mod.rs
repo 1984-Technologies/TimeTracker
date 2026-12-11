@@ -15,6 +15,7 @@ pub use model::{
     TelemetryKind, WorkContext,
 };
 pub use ports::{ActivityClassifier, AuthenticityDetector, TelemetrySource};
+pub(crate) use timeline::HEARTBEAT_TIMEOUT;
 pub use timeline::build_timeline;
 
 pub struct AnalyticsEngine {
@@ -72,7 +73,11 @@ impl AnalyticsEngine {
             .source
             .fetch_stream(user_id, start, effective_end)
             .await?;
-        let segments = build_timeline(events, start, effective_end, self.classifier.as_ref());
+        let coverage = timeline::heartbeat_coverage(&events, start, effective_end);
+        let segments = timeline::clip_to_heartbeat_coverage(
+            build_timeline(events, start, effective_end, self.classifier.as_ref()),
+            &coverage,
+        );
         let mut active_work = Duration::ZERO;
         let mut idle_time = Duration::ZERO;
         let mut deep_work = Duration::ZERO;
@@ -82,6 +87,7 @@ impl AnalyticsEngine {
 
         let mut context_switches: u32 = 0;
         let mut prev_active_context: Option<&WorkContext> = None;
+        let mut previous_end = start;
 
         let mut focus_streaks_ms: Vec<u64> = Vec::new();
         let mut current_streak = Duration::ZERO;
@@ -95,8 +101,7 @@ impl AnalyticsEngine {
         for seg in &segments {
             let dur = seg.duration();
 
-            if seg.is_idle {
-                idle_time += dur;
+            if seg.is_idle || previous_end < seg.start {
                 if !current_streak.is_zero() {
                     focus_streaks_ms.push(duration_to_ms(current_streak));
                     current_streak = Duration::ZERO;
@@ -106,6 +111,10 @@ impl AnalyticsEngine {
                 }
                 current_deep_streak = Duration::ZERO;
                 prev_active_context = None;
+            }
+            previous_end = seg.end;
+            if seg.is_idle {
+                idle_time += dur;
                 continue;
             }
 
@@ -295,6 +304,11 @@ mod tests {
             TelemetryEvent {
                 device_id: dev,
                 occurred_at: ts(0),
+                kind: TelemetryKind::Heartbeat,
+            },
+            TelemetryEvent {
+                device_id: dev,
+                occurred_at: ts(0),
                 kind: TelemetryKind::WindowFocus {
                     app_id: "jetbrains-rustrover".to_owned(),
                     title: Some("TimeTracker – mod.rs".to_owned()),
@@ -337,9 +351,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn analytics_excludes_heartbeat_gaps_and_breaks_focus_streaks() {
+        let dev = DeviceId(Uuid::nil());
+        let event = |seconds, kind| TelemetryEvent {
+            device_id: dev,
+            occurred_at: ts(seconds),
+            kind,
+        };
+        let focus = TelemetryKind::WindowFocus {
+            app_id: "jetbrains-rustrover".into(),
+            title: Some("Example – main.rs".into()),
+        };
+        let source = Arc::new(StaticSource(vec![
+            event(-30, TelemetryKind::Heartbeat),
+            event(-10, focus.clone()),
+            event(200, TelemetryKind::Heartbeat),
+            event(235, TelemetryKind::IdleState { is_idle: true }),
+            event(290, TelemetryKind::Heartbeat),
+        ]));
+        let engine = AnalyticsEngine::with_defaults(source);
+        let user = UserId(Uuid::new_v4());
+        let report = engine.analyze_user(user, ts(0), ts(300)).await.unwrap();
+        assert_eq!(report.active_work_ms, 95_000);
+        assert_eq!(report.deep_work_ms, 95_000);
+        assert_eq!(report.idle_time_ms, 65_000);
+        assert_eq!(report.total_tracked_ms, 160_000);
+        assert_eq!(report.longest_deep_work_streak_ms, 60_000);
+
+        let offline = AnalyticsEngine::with_defaults(Arc::new(StaticSource(vec![event(0, focus)])));
+        let report = offline.analyze_user(user, ts(0), ts(300)).await.unwrap();
+        assert_eq!(report.total_tracked_ms, 0);
+    }
+
+    #[tokio::test]
     async fn ignores_title_updates_within_same_app_for_context_switches() {
         let dev = DeviceId(Uuid::nil());
         let events = vec![
+            TelemetryEvent {
+                device_id: dev,
+                occurred_at: ts(0),
+                kind: TelemetryKind::Heartbeat,
+            },
             TelemetryEvent {
                 device_id: dev,
                 occurred_at: ts(0),

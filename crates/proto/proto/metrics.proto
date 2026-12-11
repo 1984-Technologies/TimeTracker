@@ -120,5 +120,6 @@ message EventMessage {
     ActiveBrowserTabTitleChangedMessage active_browser_tab_title_changed = 15;
     BrowserWindowFocusChangedMessage browser_window_focus_changed = 16;
     MouseKeyboardActivitySummaryMessage mouse_keyboard_activity_summary = 17;
+    ObservationTypeProto sensor_heartbeat = 18;
   }
 }

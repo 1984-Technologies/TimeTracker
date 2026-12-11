@@ -257,6 +257,9 @@ fn action(event: &Event) -> Option<UserAction> {
         EventKind::CollectorStarted => UserActionKind::CollectorStarted,
         EventKind::CollectorStopped => UserActionKind::CollectorStopped,
         EventKind::Heartbeat => UserActionKind::Heartbeat,
+        EventKind::SensorHeartbeat { observation_type } => UserActionKind::SensorHeartbeat {
+            observation_type: *observation_type,
+        },
         EventKind::Observation(ObservationKind::IdleChanged { idle }) => {
             UserActionKind::IdleChanged { idle: *idle }
         }
@@ -467,7 +470,7 @@ impl crate::analytics::TelemetrySource for PostgresTelemetrySource {
             "SELECT payload FROM events \
              WHERE user_id = $1 \
                AND occurred_at < $2 \
-               AND NOT (payload->'kind' ? 'AdapterStatus') \
+               AND NOT (payload->'kind' ?| ARRAY['AdapterStatus', 'Heartbeat', 'SensorHeartbeat']) \
                AND NOT (payload->'kind'->'Observation' ? 'MouseKeyboardActivitySummary') \
                AND NOT (payload->'kind'->'Observation' ? 'MouseMoved') \
                AND NOT (payload->'kind'->'Observation' ? 'MouseClicked') \
@@ -485,6 +488,19 @@ impl crate::analytics::TelemetrySource for PostgresTelemetrySource {
         .collect();
 
         preceding.reverse();
+
+        let preceding_heartbeats: Vec<Json<Event>> = sqlx::query_scalar(
+            "SELECT payload FROM events
+             WHERE user_id = $1 AND occurred_at > $2 AND occurred_at < $3
+             AND (payload->'kind' ?| ARRAY['Heartbeat', 'SensorHeartbeat'])",
+        )
+        .bind(user_id.0)
+        .bind(start - crate::analytics::HEARTBEAT_TIMEOUT)
+        .bind(start)
+        .fetch_all(&self.0)
+        .await
+        .map_err(map_db_err)?;
+        preceding.extend(preceding_heartbeats.into_iter().map(|Json(event)| event));
 
         // 2. Загружаем все события внутри целевого окна [start, end]
         let in_range: Vec<Event> = sqlx::query_scalar::<_, Json<Event>>(
@@ -579,9 +595,8 @@ fn map_event_to_telemetry(event: Event) -> Option<crate::analytics::TelemetryEve
     use crate::analytics::{InputBucket, TelemetryEvent, TelemetryKind};
 
     let kind = match event.kind {
-        EventKind::CollectorStarted | EventKind::Heartbeat => {
-            TelemetryKind::SessionBoundary { active: true }
-        }
+        EventKind::Heartbeat | EventKind::SensorHeartbeat { .. } => TelemetryKind::Heartbeat,
+        EventKind::CollectorStarted => TelemetryKind::SessionBoundary { active: true },
         EventKind::CollectorStopped => TelemetryKind::SessionBoundary { active: false },
         EventKind::Observation(obs) => match obs {
             ObservationKind::IdleChanged { idle } => TelemetryKind::IdleState { is_idle: idle },

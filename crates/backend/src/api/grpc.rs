@@ -81,6 +81,9 @@ fn convert_proto_event(
         event_message::Kind::CollectorStarted(_) => EventKind::CollectorStarted,
         event_message::Kind::CollectorStopped(_) => EventKind::CollectorStopped,
         event_message::Kind::Heartbeat(_) => EventKind::Heartbeat,
+        event_message::Kind::SensorHeartbeat(value) => EventKind::SensorHeartbeat {
+            observation_type: convert_observation_type(value)?,
+        },
         event_message::Kind::IdleChanged(idle) => {
             EventKind::Observation(ObservationKind::IdleChanged { idle })
         }
@@ -195,19 +198,12 @@ fn require_source_id(source_id: &str, field_name: &str) -> Result<(), Status> {
     Ok(())
 }
 
-fn convert_adapter_status(msg: AdapterStatusMessage) -> Result<EventKind, Status> {
-    if msg.adapter_id.trim().is_empty() {
-        return Err(Status::invalid_argument("adapter_id cannot be empty"));
-    }
-
-    let obs_type_proto = ObservationTypeProto::try_from(msg.observation_type).map_err(|_| {
-        Status::invalid_argument(format!(
-            "Unknown observation_type value: {}",
-            msg.observation_type
-        ))
+fn convert_observation_type(value: i32) -> Result<ObservationType, Status> {
+    let obs_type_proto = ObservationTypeProto::try_from(value).map_err(|_| {
+        Status::invalid_argument(format!("Unknown observation_type value: {}", value))
     })?;
 
-    let observation_type = match obs_type_proto {
+    Ok(match obs_type_proto {
         ObservationTypeProto::ObservationTypeUnspecified => {
             return Err(Status::invalid_argument(
                 "observation_type must be specified",
@@ -220,8 +216,15 @@ fn convert_adapter_status(msg: AdapterStatusMessage) -> Result<EventKind, Status
         ObservationTypeProto::MouseMove => ObservationType::MouseMove,
         ObservationTypeProto::BrowserActivity => ObservationType::BrowserActivity,
         ObservationTypeProto::MouseKeyboardActivity => ObservationType::MouseKeyboardActivity,
-    };
+    })
+}
 
+fn convert_adapter_status(msg: AdapterStatusMessage) -> Result<EventKind, Status> {
+    if msg.adapter_id.trim().is_empty() {
+        return Err(Status::invalid_argument("adapter_id cannot be empty"));
+    }
+
+    let observation_type = convert_observation_type(msg.observation_type)?;
     let status = match msg.status {
         Some(adapter_status_message::Status::Available(true)) => AdapterStatus::Available,
         Some(adapter_status_message::Status::Available(false)) => {
@@ -523,6 +526,30 @@ mod tests {
 
         let err = server.upload_events(req).await.unwrap_err();
         assert_eq!(err.code(), Code::Unauthenticated);
+    }
+
+    #[test]
+    fn converts_sensor_heartbeats_by_output_type() {
+        let device = Uuid::new_v4();
+        let mut event = valid_proto_event(Uuid::new_v4(), device);
+        event.kind = Some(event_message::Kind::SensorHeartbeat(
+            ObservationTypeProto::Idle.into(),
+        ));
+        assert_eq!(
+            convert_proto_event(event.clone(), DeviceId(device))
+                .unwrap()
+                .kind,
+            EventKind::SensorHeartbeat {
+                observation_type: ObservationType::Idle
+            },
+        );
+        event.kind = Some(event_message::Kind::SensorHeartbeat(0));
+        assert_eq!(
+            convert_proto_event(event, DeviceId(device))
+                .unwrap_err()
+                .code(),
+            Code::InvalidArgument
+        );
     }
 
     #[test]

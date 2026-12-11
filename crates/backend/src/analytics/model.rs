@@ -14,10 +14,15 @@ pub struct TelemetryEvent {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum TelemetryKind {
+    Heartbeat,
     /// Старт/остановка коллектора или переход ОС в сон/из сна.
-    SessionBoundary { active: bool },
+    SessionBoundary {
+        active: bool,
+    },
     /// Изменение состояния простоя ОС.
-    IdleState { is_idle: bool },
+    IdleState {
+        is_idle: bool,
+    },
     /// Смена активного окна ОС.
     WindowFocus {
         app_id: String,

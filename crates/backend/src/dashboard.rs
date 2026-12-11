@@ -39,6 +39,9 @@ pub enum UserActionKind {
     CollectorStarted,
     CollectorStopped,
     Heartbeat,
+    SensorHeartbeat {
+        observation_type: ObservationType,
+    },
     IdleChanged {
         idle: bool,
     },

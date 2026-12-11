@@ -384,6 +384,20 @@ async fn postgres_analytics_reconstructs_timeline_and_reads_input_summaries() {
     let base = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
 
     let batch = vec![
+        Event {
+            id: EventId(Uuid::new_v4()),
+            device_id: device,
+            occurred_at: base - time::Duration::seconds(10),
+            kind: EventKind::SensorHeartbeat {
+                observation_type: ObservationType::Idle,
+            },
+        },
+        Event {
+            id: EventId(Uuid::new_v4()),
+            device_id: device,
+            occurred_at: base + time::Duration::seconds(60),
+            kind: EventKind::Heartbeat,
+        },
         // Событие до начала окна [base, base + 120s] — должно прогреть контекст (DeepWork: timetracker)
         Event {
             id: EventId(Uuid::new_v4()),

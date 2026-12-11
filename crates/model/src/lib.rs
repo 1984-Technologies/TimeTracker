@@ -13,7 +13,7 @@ pub struct EventId(pub Uuid);
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub struct UserId(pub Uuid);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub enum ObservationType {
     Idle,
     FocusedApplication,
@@ -107,6 +107,9 @@ pub enum EventKind {
     CollectorStarted,
     CollectorStopped,
     Heartbeat,
+    SensorHeartbeat {
+        observation_type: ObservationType,
+    },
     Observation(ObservationKind),
     AdapterStatus {
         adapter_id: String,

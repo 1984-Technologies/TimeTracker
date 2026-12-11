@@ -178,6 +178,9 @@ where
                         .is_some_and(|(expected, _)| *expected == id)
                     {
                         pending_pong = None;
+                        let _ = output.try_send(AdapterOutput::SensorHeartbeat(
+                            ObservationType::BrowserActivity,
+                        ));
                     }
                 }
                 Ok(Incoming::PeerError) => {

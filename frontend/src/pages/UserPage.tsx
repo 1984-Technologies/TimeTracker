@@ -48,7 +48,7 @@ export function UserPage() {
   const [range, setRange] = useState(initialRange);
   const [excludedDevices, setExcludedDevices] = useState<Set<string>>(() => new Set());
   const [selectedEventKinds, setSelectedEventKinds] = useState<Set<EventKindName>>(
-    () => new Set(allEventKinds),
+    () => new Set(allEventKinds.filter((kind) => kind !== "SensorHeartbeat")),
   );
   const appliedRange = useMemo(
     () => ({
@@ -66,6 +66,19 @@ export function UserPage() {
     queryKey: ["actions", userId, appliedRange.start, appliedRange.end],
     queryFn: ({ signal }) => getUserActions(userId, appliedRange, signal),
     enabled: Boolean(userId),
+  });
+
+  const liveSensors = useQuery({
+    queryKey: ["live-sensors", userId],
+    queryFn: ({ signal }) => {
+      const now = Date.now();
+      return getUserActions(userId, {
+        start: new Date(now - 120_000).toISOString(),
+        end: new Date(now).toISOString(),
+      }, signal);
+    },
+    enabled: Boolean(userId),
+    refetchInterval: 15_000,
   });
 
   const analytics = useQuery({
@@ -233,7 +246,8 @@ export function UserPage() {
                     <span className="break-all font-mono text-xs text-slate-600">{deviceId}</span>
                   </label>
                   <SensorStatusGrid
-                    actions={orderedActions.filter((action) => action.device_id === deviceId)}
+                    actions={[...(liveSensors.data ?? []), ...orderedActions].filter((action) => action.device_id === deviceId)}
+                    now={Date.now()}
                     compact
                   />
                 </li>

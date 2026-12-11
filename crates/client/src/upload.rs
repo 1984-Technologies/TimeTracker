@@ -149,27 +149,15 @@ fn event_to_proto(event: &Event) -> Result<EventMessage, ClientError> {
         EventKind::CollectorStarted => event_message::Kind::CollectorStarted(true),
         EventKind::CollectorStopped => event_message::Kind::CollectorStopped(true),
         EventKind::Heartbeat => event_message::Kind::Heartbeat(true),
+        EventKind::SensorHeartbeat { observation_type } => {
+            event_message::Kind::SensorHeartbeat(observation_type_to_proto(observation_type))
+        }
         EventKind::Observation(observation) => observation_to_proto(observation),
         EventKind::AdapterStatus {
             adapter_id,
             observation_type,
             status,
         } => {
-            let observation_type = match observation_type {
-                timetracker_model::ObservationType::Idle => ObservationTypeProto::Idle,
-                timetracker_model::ObservationType::FocusedApplication => {
-                    ObservationTypeProto::FocusedApplication
-                }
-                timetracker_model::ObservationType::Keyboard => ObservationTypeProto::Keyboard,
-                timetracker_model::ObservationType::MouseClick => ObservationTypeProto::MouseClick,
-                timetracker_model::ObservationType::MouseMove => ObservationTypeProto::MouseMove,
-                timetracker_model::ObservationType::BrowserActivity => {
-                    ObservationTypeProto::BrowserActivity
-                }
-                timetracker_model::ObservationType::MouseKeyboardActivity => {
-                    ObservationTypeProto::MouseKeyboardActivity
-                }
-            };
             let status = match status {
                 AdapterStatus::Available => adapter_status_message::Status::Available(true),
                 AdapterStatus::Unavailable { reason } => {
@@ -179,7 +167,7 @@ fn event_to_proto(event: &Event) -> Result<EventMessage, ClientError> {
 
             event_message::Kind::AdapterStatus(AdapterStatusMessage {
                 adapter_id: adapter_id.clone(),
-                observation_type: observation_type.into(),
+                observation_type: observation_type_to_proto(observation_type),
                 status: Some(status),
             })
         }
@@ -191,6 +179,25 @@ fn event_to_proto(event: &Event) -> Result<EventMessage, ClientError> {
         occurred_at_unix_nanos,
         kind: Some(kind),
     })
+}
+
+fn observation_type_to_proto(observation_type: &timetracker_model::ObservationType) -> i32 {
+    let value = match observation_type {
+        timetracker_model::ObservationType::Idle => ObservationTypeProto::Idle,
+        timetracker_model::ObservationType::FocusedApplication => {
+            ObservationTypeProto::FocusedApplication
+        }
+        timetracker_model::ObservationType::Keyboard => ObservationTypeProto::Keyboard,
+        timetracker_model::ObservationType::MouseClick => ObservationTypeProto::MouseClick,
+        timetracker_model::ObservationType::MouseMove => ObservationTypeProto::MouseMove,
+        timetracker_model::ObservationType::BrowserActivity => {
+            ObservationTypeProto::BrowserActivity
+        }
+        timetracker_model::ObservationType::MouseKeyboardActivity => {
+            ObservationTypeProto::MouseKeyboardActivity
+        }
+    };
+    value.into()
 }
 
 fn observation_to_proto(observation: &ObservationKind) -> event_message::Kind {
