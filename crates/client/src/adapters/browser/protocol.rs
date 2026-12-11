@@ -39,12 +39,14 @@ pub enum BrowserEvent {
         window_id: i64,
         tab_id: i64,
         title: Option<String>,
+        domain: Option<String>,
     },
     #[serde(rename = "active_tab_title_changed")]
     ActiveTabTitle {
         window_id: i64,
         tab_id: i64,
         title: Option<String>,
+        domain: Option<String>,
     },
     #[serde(rename = "window_focus_changed")]
     WindowFocus {
@@ -105,6 +107,7 @@ pub fn decode(text: &str, authenticated_source: &str) -> Result<Incoming, &'stat
                     window_id,
                     tab_id,
                     title,
+                    domain,
                 } => {
                     validate_id(window_id)?;
                     validate_id(tab_id)?;
@@ -113,12 +116,15 @@ pub fn decode(text: &str, authenticated_source: &str) -> Result<Incoming, &'stat
                         window_id,
                         tab_id,
                         title,
+                        domain: domain
+                            .and_then(|value| timetracker_model::normalize_browser_domain(&value)),
                     }
                 }
                 BrowserEvent::ActiveTabTitle {
                     window_id,
                     tab_id,
                     title,
+                    domain,
                 } => {
                     validate_id(window_id)?;
                     validate_id(tab_id)?;
@@ -127,6 +133,8 @@ pub fn decode(text: &str, authenticated_source: &str) -> Result<Incoming, &'stat
                         window_id,
                         tab_id,
                         title,
+                        domain: domain
+                            .and_then(|value| timetracker_model::normalize_browser_domain(&value)),
                     }
                 }
                 BrowserEvent::WindowFocus { window_id, focused } => {
@@ -192,7 +200,7 @@ mod tests {
                 Some(json!("")),
                 Some(json!("Вкладка 🦀")),
             ] {
-                let mut event = json!({"kind": kind, "window_id": 0, "tab_id": MAX_SAFE_INTEGER});
+                let mut event = json!({"kind": kind, "window_id": 0, "tab_id": MAX_SAFE_INTEGER, "domain": "Docs.RS."});
                 if let Some(title) = &title {
                     event["title"] = title.clone();
                 }
@@ -208,6 +216,7 @@ mod tests {
                         window_id: 0,
                         tab_id: MAX_SAFE_INTEGER,
                         title,
+                        domain: Some("docs.rs".into()),
                     }
                 } else {
                     ObservationKind::ActiveBrowserTabTitleChanged {
@@ -215,6 +224,7 @@ mod tests {
                         window_id: 0,
                         tab_id: MAX_SAFE_INTEGER,
                         title,
+                        domain: Some("docs.rs".into()),
                     }
                 };
                 assert_eq!(actual.kind, expected);

@@ -596,22 +596,30 @@ fn map_event_to_telemetry(event: Event) -> Option<crate::analytics::TelemetryEve
                 window_id,
                 tab_id,
                 title,
+                domain,
             }
             | ObservationKind::ActiveBrowserTabTitleChanged {
                 source_id,
                 window_id,
                 tab_id,
                 title,
+                domain,
             } => TelemetryKind::BrowserTab {
                 source_id,
                 window_id,
                 tab_id,
                 title,
-                domain: None,
+                domain,
             },
             ObservationKind::BrowserWindowFocusChanged {
-                source_id, focused, ..
-            } => TelemetryKind::BrowserFocus { source_id, focused },
+                source_id,
+                window_id,
+                focused,
+            } => TelemetryKind::BrowserFocus {
+                source_id,
+                window_id,
+                focused,
+            },
             ObservationKind::MouseKeyboardActivitySummary {
                 keypress_count,
                 mouse_click_count,

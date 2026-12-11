@@ -225,23 +225,27 @@ fn observation_to_proto(observation: &ObservationKind) -> event_message::Kind {
             window_id,
             tab_id,
             title,
+            domain,
         } => event_message::Kind::ActiveBrowserTabChanged(ActiveBrowserTabChangedMessage {
             source_id: source_id.clone(),
             window_id: *window_id,
             tab_id: *tab_id,
             title: title.clone(),
+            domain: domain.clone(),
         }),
         ObservationKind::ActiveBrowserTabTitleChanged {
             source_id,
             window_id,
             tab_id,
             title,
+            domain,
         } => {
             event_message::Kind::ActiveBrowserTabTitleChanged(ActiveBrowserTabTitleChangedMessage {
                 source_id: source_id.clone(),
                 window_id: *window_id,
                 tab_id: *tab_id,
                 title: title.clone(),
+                domain: domain.clone(),
             })
         }
         ObservationKind::BrowserWindowFocusChanged {

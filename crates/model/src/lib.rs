@@ -70,12 +70,16 @@ pub enum ObservationKind {
         window_id: i64,
         tab_id: i64,
         title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        domain: Option<String>,
     },
     ActiveBrowserTabTitleChanged {
         source_id: String,
         window_id: i64,
         tab_id: i64,
         title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        domain: Option<String>,
     },
     BrowserWindowFocusChanged {
         source_id: String,
@@ -117,4 +121,24 @@ pub struct Event {
     pub device_id: DeviceId,
     pub occurred_at: OffsetDateTime,
     pub kind: EventKind,
+}
+
+/// Normalizes a hostname supplied by a browser. Full URLs are never stored here.
+pub fn normalize_browser_domain(value: &str) -> Option<String> {
+    let host = value.trim_end_matches('.');
+    if let Some(address) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return address
+            .parse::<std::net::Ipv6Addr>()
+            .ok()
+            .map(|address| format!("[{address}]"));
+    }
+    (host.len() <= 253
+        && host.split('.').all(|part| {
+            !part.is_empty()
+                && part.len() <= 63
+                && !part.starts_with('-')
+                && !part.ends_with('-')
+                && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        }))
+    .then(|| host.to_ascii_lowercase())
 }

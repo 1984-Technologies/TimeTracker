@@ -9,6 +9,7 @@ export type BrowserEvent =
       window_id: number;
       tab_id: number;
       title?: string;
+      domain?: string;
     }
   | { kind: "window_focus_changed"; window_id: number; focused: true }
   | { kind: "window_focus_changed"; window_id: null; focused: false };

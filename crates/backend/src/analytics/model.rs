@@ -32,7 +32,11 @@ pub enum TelemetryKind {
         domain: Option<String>,
     },
     /// Фокус окна браузера.
-    BrowserFocus { source_id: String, focused: bool },
+    BrowserFocus {
+        source_id: String,
+        window_id: Option<i64>,
+        focused: bool,
+    },
     /// Агрегированный срез ввода за окно (по умолчанию 10 секунд).
     InputSummary(InputBucket),
 }

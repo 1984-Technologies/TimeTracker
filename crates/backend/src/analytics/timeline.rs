@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use time::OffsetDateTime;
 
@@ -9,15 +9,20 @@ use super::{
     ports::ActivityClassifier,
 };
 
+#[derive(Clone, Debug)]
+struct BrowserTab {
+    title: Option<String>,
+    domain: Option<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 struct TrackerState {
     session_active: bool,
     is_idle: bool,
     window_app_id: Option<String>,
     window_title: Option<String>,
-    browser_domain: Option<String>,
-    browser_title: Option<String>,
-    browser_focused: bool,
+    browser_tabs: HashMap<(String, i64), BrowserTab>,
+    focused_browser: Option<(String, i64)>,
 }
 
 impl TrackerState {
@@ -35,23 +40,40 @@ impl TrackerState {
             }
             TelemetryKind::WindowFocus { app_id, title } => {
                 self.session_active = true;
-                self.browser_focused = is_browser_app(app_id);
                 self.window_app_id = Some(app_id.clone());
                 self.window_title = title.clone();
             }
-            TelemetryKind::BrowserTab { title, domain, .. } => {
+            TelemetryKind::BrowserTab {
+                source_id,
+                window_id,
+                title,
+                domain,
+                ..
+            } => {
                 self.session_active = true;
-                self.browser_focused = true;
-                if title.is_some() {
-                    self.browser_title = title.clone();
-                }
-                if domain.is_some() {
-                    self.browser_domain = domain.clone();
-                }
+                self.browser_tabs.insert(
+                    (source_id.clone(), *window_id),
+                    BrowserTab {
+                        title: title.clone(),
+                        domain: domain.clone(),
+                    },
+                );
             }
-            TelemetryKind::BrowserFocus { focused, .. } => {
+            TelemetryKind::BrowserFocus {
+                source_id,
+                window_id,
+                focused,
+            } => {
                 self.session_active = true;
-                self.browser_focused = *focused;
+                if *focused {
+                    self.focused_browser = window_id.map(|id| (source_id.clone(), id));
+                } else if self
+                    .focused_browser
+                    .as_ref()
+                    .is_some_and(|(source, _)| source == source_id)
+                {
+                    self.focused_browser = None;
+                }
             }
             TelemetryKind::InputSummary(_) => {
                 self.session_active = true;
@@ -60,29 +82,24 @@ impl TrackerState {
     }
 
     fn current_context(&self) -> Option<WorkContext> {
-        let app_id = self.window_app_id.clone().or_else(|| {
-            if self.browser_focused {
-                Some("browser".to_owned())
-            } else {
-                None
-            }
-        })?;
+        let app_id = self
+            .window_app_id
+            .clone()
+            .or_else(|| self.focused_browser.as_ref().map(|_| "browser".to_owned()))?;
 
-        let attach_browser = self.browser_focused || is_browser_app(&app_id);
+        let tab = if is_browser_app(&app_id) || app_id == "browser" {
+            self.focused_browser
+                .as_ref()
+                .and_then(|window| self.browser_tabs.get(window))
+        } else {
+            None
+        };
 
         Some(WorkContext {
             app_id,
             window_title: self.window_title.clone(),
-            browser_domain: if attach_browser {
-                self.browser_domain.clone()
-            } else {
-                None
-            },
-            browser_title: if attach_browser {
-                self.browser_title.clone()
-            } else {
-                None
-            },
+            browser_domain: tab.and_then(|tab| tab.domain.clone()),
+            browser_title: tab.and_then(|tab| tab.title.clone()),
         })
     }
 }
@@ -341,6 +358,24 @@ mod tests {
                     tab_id: 10,
                     title: Some("YouTube".to_owned()),
                     domain: Some("youtube.com".to_owned()),
+                },
+            ),
+            ev(
+                100,
+                TelemetryKind::BrowserFocus {
+                    source_id: "prof/sess".to_owned(),
+                    window_id: Some(1),
+                    focused: true,
+                },
+            ),
+            ev(
+                110,
+                TelemetryKind::BrowserTab {
+                    source_id: "prof/sess".to_owned(),
+                    window_id: 2,
+                    tab_id: 20,
+                    title: Some("Background".to_owned()),
+                    domain: Some("example.org".to_owned()),
                 },
             ),
             ev(

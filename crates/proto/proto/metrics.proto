@@ -63,6 +63,7 @@ message ActiveBrowserTabChangedMessage {
   int64 window_id = 2;
   int64 tab_id = 3;
   optional string title = 4;
+  optional string domain = 5;
 }
 
 message ActiveBrowserTabTitleChangedMessage {
@@ -70,6 +71,7 @@ message ActiveBrowserTabTitleChangedMessage {
   int64 window_id = 2;
   int64 tab_id = 3;
   optional string title = 4;
+  optional string domain = 5;
 }
 
 message BrowserWindowFocusChangedMessage {

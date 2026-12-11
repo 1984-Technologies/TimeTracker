@@ -10,28 +10,34 @@ pub struct RuleBasedClassifier;
 
 impl ActivityClassifier for RuleBasedClassifier {
     fn classify(&self, context: &WorkContext) -> ActivityCategory {
-        if let Some(domain) = &context.browser_domain {
-            return classify_domain(domain, context.browser_title.as_deref());
-        }
-
         let effective_title = context
             .browser_title
             .as_deref()
             .or(context.window_title.as_deref());
 
+        if let Some(domain) = &context.browser_domain {
+            let category = classify_domain(domain, effective_title);
+            if category != ActivityCategory::Uncategorized {
+                return category;
+            }
+        }
         classify_desktop(&context.app_id, effective_title)
     }
 }
 
 fn classify_domain(domain: &str, title: Option<&str>) -> ActivityCategory {
     let d = domain.to_ascii_lowercase();
+    let matches_domain = |item: &&str| {
+        d == *item
+            || d.strip_suffix(item)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    };
 
     const DEEP_WORK_DOMAINS: &[&str] = &[
         "github.com",
         "gitlab.com",
         "bitbucket.org",
         "linear.app",
-        "jira",
         "atlassian.net",
         "notion.so",
         "figma.com",
@@ -76,16 +82,16 @@ fn classify_domain(domain: &str, title: Option<&str>) -> ActivityCategory {
         "pikabu.ru",
     ];
 
-    if DEEP_WORK_DOMAINS.iter().any(|item| d.contains(item)) {
+    if DEEP_WORK_DOMAINS.iter().any(matches_domain) {
         let project = title.and_then(extract_project_from_title);
         return ActivityCategory::DeepWork { project };
     }
 
-    if COMMUNICATION_DOMAINS.iter().any(|item| d.contains(item)) {
+    if COMMUNICATION_DOMAINS.iter().any(matches_domain) {
         return ActivityCategory::Communication;
     }
 
-    if DISTRACTION_DOMAINS.iter().any(|item| d.contains(item)) {
+    if DISTRACTION_DOMAINS.iter().any(matches_domain) {
         return ActivityCategory::Distraction;
     }
 

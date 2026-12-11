@@ -117,6 +117,7 @@ async fn forwards_live_events_without_responses_deduplication_or_reordering() {
                 window_id: 3,
                 tab_id: tab,
                 title: Some("Rust 🦀".into()),
+                domain: None,
             }
         );
     }
@@ -401,7 +402,7 @@ async fn client_pipeline_assigns_installation_and_event_ids_without_changing_obs
         value["event"] = if kind == "window_focus_changed" {
             json!({"kind":kind,"focused":false})
         } else {
-            json!({"kind":kind,"window_id":3,"tab_id":17})
+            json!({"kind":kind,"window_id":3,"tab_id":17,"domain":"docs.rs"})
         };
         send(&mut session.peer, value).await;
     }
@@ -452,10 +453,12 @@ async fn client_pipeline_assigns_installation_and_event_ids_without_changing_obs
         match wire.kind.as_ref().unwrap() {
             event_message::Kind::ActiveBrowserTabChanged(tab) => {
                 assert_eq!(tab.source_id, SOURCE);
+                assert_eq!(tab.domain.as_deref(), Some("docs.rs"));
                 assert_eq!((tab.window_id, tab.tab_id, &tab.title), (3, 17, &None));
             }
             event_message::Kind::ActiveBrowserTabTitleChanged(tab) => {
                 assert_eq!(tab.source_id, SOURCE);
+                assert_eq!(tab.domain.as_deref(), Some("docs.rs"));
                 assert_eq!((tab.window_id, tab.tab_id, &tab.title), (3, 17, &None));
             }
             event_message::Kind::BrowserWindowFocusChanged(focus) => {

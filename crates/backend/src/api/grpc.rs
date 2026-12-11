@@ -129,6 +129,10 @@ fn convert_proto_event(
                 window_id: changed.window_id,
                 tab_id: changed.tab_id,
                 title: changed.title,
+                domain: changed
+                    .domain
+                    .as_deref()
+                    .and_then(timetracker_model::normalize_browser_domain),
             })
         }
         event_message::Kind::ActiveBrowserTabTitleChanged(changed) => {
@@ -138,6 +142,10 @@ fn convert_proto_event(
                 window_id: changed.window_id,
                 tab_id: changed.tab_id,
                 title: changed.title,
+                domain: changed
+                    .domain
+                    .as_deref()
+                    .and_then(timetracker_model::normalize_browser_domain),
             })
         }
         event_message::Kind::BrowserWindowFocusChanged(changed) => {

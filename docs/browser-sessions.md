@@ -55,22 +55,25 @@ After `ready`, send one JSON object per UTF-8 WebSocket text message:
     "kind": "active_tab_changed",
     "window_id": 3,
     "tab_id": 17,
-    "title": "Rust documentation"
+    "title": "Rust documentation",
+    "domain": "doc.rust-lang.org"
   }
 }
 ```
 
 | Event kind | Required fields | Optional fields | Observation |
 | --- | --- | --- | --- |
-| `active_tab_changed` | `window_id`, `tab_id` | `title` | `ActiveBrowserTabChanged` |
-| `active_tab_title_changed` | `window_id`, `tab_id` | `title` | `ActiveBrowserTabTitleChanged` |
+| `active_tab_changed` | `window_id`, `tab_id` | `title`, `domain` | `ActiveBrowserTabChanged` |
+| `active_tab_title_changed` | `window_id`, `tab_id` | `title`, `domain` | `ActiveBrowserTabTitleChanged` |
 | `window_focus_changed` with `focused: true` | `focused`, non-null `window_id` | None | `BrowserWindowFocusChanged` |
 | `window_focus_changed` with `focused: false` | `focused` | `window_id`, omitted or null | `BrowserWindowFocusChanged { window_id: None, focused: false }` |
 
 Window/tab IDs are integers in `0..=9007199254740991`. Titles are optional
 strings: omission or JSON null maps to `None`, and an empty string remains
 `Some("")`. Incompatible or unknown fields are rejected, including tab/title
-fields on focus events, `focused` on tab events, and URL/domain fields.
+fields on focus events, `focused` on tab events, and full URL fields. Domains contain only the normalized HTTP(S) hostname,
+without the path, query, fragment, credentials, or port. A domain change emits
+a metadata update, including when title collection is disabled.
 
 `occurred_at_ms` is an integer Unix-millisecond timestamp, decoded explicitly.
 It must be JavaScript-safe, representable by the model, and convertible to the
