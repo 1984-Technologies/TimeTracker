@@ -42,8 +42,7 @@ struct DesktopState {
     finished: AtomicBool,
     tray_available: AtomicBool,
     pairing: Arc<PairingTokenStore>,
-    browser_addr: std::net::SocketAddr,
-    browser_origins: Vec<String>,
+    browser_manager: BrowserAdapterManager,
     // Retain clipboard ownership on Linux until another application reads it.
     clipboard: Mutex<Option<Clipboard>>,
 }
@@ -56,6 +55,7 @@ struct Snapshot {
     qr_svg: String,
     device_id: String,
     browser_endpoint: String,
+    connected_browsers: Vec<&'static str>,
     tray_available: bool,
 }
 
@@ -66,7 +66,8 @@ fn registration_snapshot(state: State<'_, DesktopState>) -> Snapshot {
         enrollment_url: state.url.clone(),
         qr_svg: state.qr_svg.clone(),
         device_id: state.device_id.clone(),
-        browser_endpoint: format!("ws://{}/browser-events", state.browser_addr),
+        browser_endpoint: format!("ws://{}/browser-events", state.browser_manager.bind_addr),
+        connected_browsers: state.browser_manager.connected_browsers(),
         tray_available: state.tray_available.load(Ordering::SeqCst),
     }
 }
@@ -129,8 +130,8 @@ fn regenerate_browser_pairing_token(state: State<'_, DesktopState>) -> Result<()
 }
 
 #[tauri::command]
-fn quit_client(app: tauri::AppHandle) {
-    app.exit(0);
+fn close_client(window: tauri::Window) -> Result<(), &'static str> {
+    window.close().map_err(|_| "Could not close the window.")
 }
 
 fn show_main_window(app: &tauri::AppHandle) {
@@ -204,10 +205,7 @@ async fn create_adapters(
         }
     }?;
     let state = app.state::<DesktopState>();
-    adapters.push(Box::new(
-        BrowserAdapterManager::new(state.browser_addr, state.browser_origins.clone())
-            .with_pairing(Arc::clone(&state.pairing)),
-    ));
+    adapters.push(Box::new(state.browser_manager.clone()));
     Ok(adapters)
 }
 
@@ -289,6 +287,9 @@ pub fn run() -> Result<(), ClientError> {
         .filter(|origin| !origin.is_empty())
         .map(str::to_owned)
         .collect();
+    let pairing = Arc::new(PairingTokenStore::load()?);
+    let browser_manager = BrowserAdapterManager::new(browser_addr, browser_origins)
+        .with_pairing(Arc::clone(&pairing));
     let state = DesktopState {
         url,
         qr_svg,
@@ -298,9 +299,8 @@ pub fn run() -> Result<(), ClientError> {
         shutdown,
         finished: AtomicBool::new(false),
         tray_available: AtomicBool::new(false),
-        pairing: Arc::new(PairingTokenStore::load()?),
-        browser_addr,
-        browser_origins,
+        pairing,
+        browser_manager,
         clipboard: Mutex::new(None),
     };
     let app = tauri::Builder::default()
@@ -313,7 +313,7 @@ pub fn run() -> Result<(), ClientError> {
             show_browser_pairing_token,
             copy_browser_pairing_token,
             regenerate_browser_pairing_token,
-            quit_client
+            close_client
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {

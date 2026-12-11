@@ -10,6 +10,7 @@ type Peer = WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>;
 
 struct Harness {
     address: SocketAddr,
+    manager: BrowserAdapterManager,
     pairing: Arc<PairingTokenStore>,
     output: mpsc::Receiver<AdapterOutput>,
     shutdown: watch::Sender<bool>,
@@ -30,13 +31,15 @@ impl Harness {
         let directory =
             std::env::temp_dir().join(format!("timetracker-browser-test-{}", Uuid::new_v4()));
         let pairing = Arc::new(PairingTokenStore::load_at(directory.join("token")).unwrap());
-        let mut manager = BrowserAdapterManager::new(address, vec![ORIGIN.into()])
+        let manager = BrowserAdapterManager::new(address, vec![ORIGIN.into()])
             .with_pairing(Arc::clone(&pairing));
+        let mut adapter = manager.clone();
         let (output_tx, output) = mpsc::channel(16);
         let (shutdown, shutdown_rx) = watch::channel(false);
-        let task = tokio::spawn(async move { manager.run(output_tx, shutdown_rx).await });
+        let task = tokio::spawn(async move { adapter.run(output_tx, shutdown_rx).await });
         let harness = Self {
             address,
+            manager,
             pairing,
             output,
             shutdown,
@@ -135,8 +138,16 @@ async fn handshake_keeps_session_alive_and_forwards_events() {
     assert!(
         matches!(output, AdapterOutput::Observation(observation) if matches!(observation.kind, ObservationKind::ActiveBrowserTabChanged { tab_id:17, .. }))
     );
+    assert_eq!(harness.manager.connected_browsers(), ["Chromium"]);
+    peer.close(None).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !harness.manager.connected_browsers().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
     harness.stop().await;
-    closed(&mut peer).await;
 }
 
 #[tokio::test]
@@ -146,16 +157,22 @@ async fn invalid_token_is_isolated_and_source_replacement_preserves_other_sessio
         .authenticate(SOURCE, &super::super::token::generate_pairing_token())
         .await;
     assert_eq!(response["code"], "invalid_token");
+    assert!(harness.manager.connected_browsers().is_empty());
     let mut old = harness.ready(SOURCE).await;
     let mut other = harness.ready(OTHER).await;
     let mut replacement = harness.ready(SOURCE).await;
     closed(&mut old).await;
     fence(&mut replacement).await;
     fence(&mut other).await;
+    assert_eq!(
+        harness.manager.connected_browsers(),
+        ["Chromium", "Chromium"]
+    );
     let mut newest = harness.ready(SOURCE).await;
     closed(&mut replacement).await;
     fence(&mut newest).await;
     harness.stop().await;
+    assert!(harness.manager.connected_browsers().is_empty());
 }
 
 #[tokio::test]
@@ -181,6 +198,7 @@ async fn rotation_revokes_live_and_pending_connections_and_requires_new_token() 
     closed(&mut pending).await;
     let (_, response) = harness.authenticate(SOURCE, &old_token).await;
     assert_eq!(response["code"], "invalid_token");
+    assert!(harness.manager.connected_browsers().is_empty());
     let (mut peer, response) = harness.authenticate(SOURCE, &new_token).await;
     assert_eq!(response["type"], "ready");
     fence(&mut peer).await;

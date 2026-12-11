@@ -2,11 +2,11 @@ import { extensionApi, type ExtensionApi } from "./browser";
 import { connectionPort, pairingToken, type ConnectionState } from "./protocol";
 
 const labels: Record<ConnectionState, [string, string]> = {
-  not_paired: ["Not paired", "Paste a token from your local TimeTracker client to start collecting browser events."],
-  connecting: ["Connecting…", "Connecting and authenticating with the local client."],
-  connected: ["Connected", "Sending active-tab and browser-focus events to the local client."],
-  invalid_token: ["Invalid token", "The client rejected this token. If you regenerated it, paste the replacement and choose Save and Connect. Automatic retries are paused."],
-  client_unreachable: ["Client unreachable", "Check that the Rust client is running and the port matches. Retrying automatically. If you regenerated the token, paste the replacement and reconnect."],
+  not_paired: ["Not paired", ""],
+  connecting: ["Connecting…", ""],
+  connected: ["Connected", ""],
+  invalid_token: ["Invalid token", "Automatic retries are paused. If you regenerated the token, paste the replacement."],
+  client_unreachable: ["Client unreachable", "Check that TimeTracker is running and the port matches."],
 };
 
 interface Reply {
@@ -36,7 +36,7 @@ export async function mountOptions(doc: Document, api: ExtensionApi): Promise<()
 
   const render = (reply: Reply) => {
     if (!reply.ok) throw new Error(reply.error ?? "Could not read extension settings.");
-    if (reply.state && Object.hasOwn(labels, reply.state)) {
+    if (reply.state && Object.hasOwn(labels, reply.state) && status.dataset.state !== reply.state) {
       const [label, description] = labels[reply.state];
       status.textContent = label;
       status.dataset.state = reply.state;
@@ -60,12 +60,12 @@ export async function mountOptions(doc: Document, api: ExtensionApi): Promise<()
     finally { busy = false; form.removeAttribute("aria-busy"); }
   };
 
-  reveal.addEventListener("click", () => {
-    const show = token.type === "password";
+  const setTokenVisibility = (show: boolean) => {
     token.type = show ? "text" : "password";
     reveal.textContent = show ? "Hide" : "Show";
     reveal.setAttribute("aria-pressed", String(show));
-  });
+  };
+  reveal.addEventListener("click", () => setTokenVisibility(token.type === "password"));
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     void action(async () => {
@@ -74,16 +74,14 @@ export async function mountOptions(doc: Document, api: ExtensionApi): Promise<()
       const reply = await send({ type: "save", token: savedToken, port: savedPort, collectTitles: titles.checked });
       render(reply);
       token.value = savedToken;
-      notice.textContent = "Settings saved on this browser profile.";
+      notice.textContent = "Settings saved.";
     });
   });
   forget.addEventListener("click", () => { void action(async () => {
     render(await send({ type: "forget" }));
     token.value = "";
-    token.type = "password";
-    reveal.textContent = "Show";
-    reveal.setAttribute("aria-pressed", "false");
-    notice.textContent = "Pairing token forgotten. Browser event transmission has stopped.";
+    setTokenVisibility(false);
+    notice.textContent = "Pairing token forgotten.";
   }); });
   retry.addEventListener("click", () => { void action(async () => render(await send({ type: "retry" }))); });
 

@@ -1,11 +1,16 @@
-use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use timetracker_model::{AdapterStatus, ObservationType};
 use tokio::{
     net::{TcpListener, TcpStream},
-    sync::{Mutex, mpsc, watch},
+    sync::{mpsc, watch},
     task::JoinSet,
 };
 use tokio_tungstenite::{
@@ -31,12 +36,20 @@ use crate::{
 pub const DEFAULT_BROWSER_ADDR: &str = "127.0.0.1:50052";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONNECTIONS: usize = 64;
-type Sessions = Arc<Mutex<HashMap<String, (Uuid, watch::Sender<bool>)>>>;
+type Sessions = Arc<Mutex<HashMap<String, Session>>>;
 
+struct Session {
+    id: Uuid,
+    stop: watch::Sender<bool>,
+    browser: Option<&'static str>,
+}
+
+#[derive(Clone)]
 pub struct BrowserAdapterManager {
     pub bind_addr: SocketAddr,
     pub allowed_origins: Vec<String>,
     pairing: Option<Arc<PairingTokenStore>>,
+    sessions: Sessions,
 }
 
 impl BrowserAdapterManager {
@@ -45,12 +58,25 @@ impl BrowserAdapterManager {
             bind_addr,
             allowed_origins,
             pairing: None,
+            sessions: Arc::default(),
         }
     }
 
     pub fn with_pairing(mut self, pairing: Arc<PairingTokenStore>) -> Self {
         self.pairing = Some(pairing);
         self
+    }
+
+    pub fn connected_browsers(&self) -> Vec<&'static str> {
+        let mut browsers: Vec<_> = self
+            .sessions
+            .lock()
+            .unwrap()
+            .values()
+            .filter_map(|session| session.browser)
+            .collect();
+        browsers.sort_unstable();
+        browsers
     }
 
     async fn handle_connection(
@@ -117,15 +143,21 @@ impl BrowserAdapterManager {
             .await;
             return Ok(());
         }
+        let browser = match hello.browser.as_deref() {
+            Some("chromium") => "Chromium",
+            Some("firefox") => "Firefox",
+            _ => "Browser",
+        };
         let source_id = hello.source_id;
         let session_id = Uuid::new_v4();
         let (stop, stopped) = watch::channel(false);
-        if let Some((_, previous)) = sessions
-            .lock()
-            .await
-            .insert(source_id.clone(), (session_id, stop))
-        {
-            previous.send_replace(true);
+        let session = Session {
+            id: session_id,
+            stop,
+            browser: None,
+        };
+        if let Some(previous) = sessions.lock().unwrap().insert(source_id.clone(), session) {
+            previous.stop.send_replace(true);
         }
         let result = async {
             let ready = serde_json::json!({"v":1,"type":"ready"});
@@ -134,16 +166,24 @@ impl BrowserAdapterManager {
                 socket.send(Message::text(ready.to_string())),
             )
             .await??;
+            if let Some(session) = sessions
+                .lock()
+                .unwrap()
+                .get_mut(&source_id)
+                .filter(|session| session.id == session_id)
+            {
+                session.browser = Some(browser);
+            }
             BrowserSessionAdapter::new(source_id.clone(), socket)
                 .run(output, stopped)
                 .await
         }
         .await;
-        let mut active = sessions.lock().await;
+        let mut active = sessions.lock().unwrap();
         // A replaced connection must not remove its successor's cancellation handle.
         if active
             .get(&source_id)
-            .is_some_and(|(id, _)| *id == session_id)
+            .is_some_and(|session| session.id == session_id)
         {
             active.remove(&source_id);
         }
@@ -204,7 +244,7 @@ impl DesktopAdapter for BrowserAdapterManager {
         let mut token = pairing.subscribe();
         let listener = TcpListener::bind(self.bind_addr).await?;
         let allowed = Arc::new(self.allowed_origins.clone());
-        let sessions: Sessions = Arc::default();
+        let sessions = Arc::clone(&self.sessions);
         let mut tasks = JoinSet::new();
         let result = loop {
             tokio::select! {
@@ -217,7 +257,7 @@ impl DesktopAdapter for BrowserAdapterManager {
                     // Rotation also revokes already authenticated connections and in-flight hellos.
                     tasks.abort_all();
                     while tasks.join_next().await.is_some() {}
-                    sessions.lock().await.clear();
+                    sessions.lock().unwrap().clear();
                 }
                 _ = tasks.join_next(), if !tasks.is_empty() => {},
                 accepted = listener.accept() => {
@@ -236,7 +276,7 @@ impl DesktopAdapter for BrowserAdapterManager {
         };
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
-        sessions.lock().await.clear();
+        sessions.lock().unwrap().clear();
         result
     }
 }

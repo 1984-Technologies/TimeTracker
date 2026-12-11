@@ -3,35 +3,84 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>TimeTracker registration</title>
+  <title>TimeTracker</title>
   <link rel="stylesheet" href="style.css">
   <script src="app.js" defer></script>
 </head>
 <body>
-  <main id="main">
-    <header><span class="brand">TimeTracker</span><span id="desktop" class="desktop">Desktop client</span></header>
-    <h1 id="heading">Connect this device</h1>
-    <p id="intro">Ask your admin to scan the QR-code or open the registration link and approve your device.</p>
-    <div id="status" role="status" aria-live="polite" aria-atomic="true">Checking registration…</div>
-    <section id="enrollment" aria-label="Device registration">
-      <div id="qr" role="img" aria-label="QR code for the device registration link"></div>
-      <label for="device">Device ID</label><output id="device"></output>
-      <label for="link">Registration link</label><textarea id="link" rows="3" readonly spellcheck="false"></textarea>
-      <div class="actions"><button id="open" disabled>Open link</button><button id="copy" class="secondary" disabled>Copy link</button></div>
+  <header class="site-header">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10"/>
+          <path d="M12 6v6h4"/>
+        </svg>
+      </span>
+      <span>TimeTracker</span>
+    </div>
+  </header>
+  <main>
+    <div class="page-heading">
+      <h1 id="heading">Connect this device</h1>
+      <p id="status" role="status">Checking registration…</p>
+    </div>
+    <section id="enrollment" class="section" aria-label="Device registration">
+      <div class="enrollment-layout">
+        <div id="qr" role="img" aria-label="Device registration QR code"></div>
+        <div class="enrollment-fields">
+          <div class="registration-field">
+            <label for="device">Device ID</label>
+            <output id="device"></output>
+          </div>
+          <div class="registration-field">
+            <label for="link">Registration link</label>
+            <textarea id="link" rows="3" readonly spellcheck="false"></textarea>
+          </div>
+          <div class="actions">
+            <button id="open" class="primary" disabled>Open link</button>
+            <button id="copy" disabled>Copy link</button>
+            <button id="retry" disabled>Check again</button>
+          </div>
+        </div>
+      </div>
     </section>
-    <button id="retry" class="secondary" disabled>Check again</button>
-    <section id="browser-pairing" aria-label="Browser extension pairing">
-      <h2>Connect your browser</h2>
-      <p>Install the TimeTracker extension and paste this local pairing token into its settings. Each browser uses the same token.</p>
-      <p id="browser-listener-status" role="status">The browser listener starts after device approval.</p>
-      <label for="browser-endpoint">Local listener</label><output id="browser-endpoint"></output>
-      <label for="browser-token">Pairing token</label><input id="browser-token" type="password" readonly autocomplete="off" spellcheck="false">
-      <div class="actions"><button id="show-token" class="secondary">Show token</button><button id="copy-token">Copy token</button></div>
-      <button id="reset-token" class="secondary">Replace token and disconnect browsers</button>
-      <p>Replacing the token revokes existing browser connections. Paste the new token into each extension to reconnect.</p>
+    <section id="browser-pairing" class="section" aria-labelledby="browser-pairing-title">
+      <h2 id="browser-pairing-title">Connect your browser</h2>
+      <div class="row">
+        <label for="browser-endpoint">Local endpoint</label>
+        <output id="browser-endpoint"></output>
+      </div>
+      <div class="row">
+        <label for="browser-token">Pairing token</label>
+        <div class="token-field">
+          <input id="browser-token" type="password" placeholder="••••••••••••" readonly autocomplete="off" spellcheck="false">
+          <button id="show-token" class="reveal" aria-controls="browser-token" aria-pressed="false">Show</button>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="copy-token" class="primary">Copy token</button>
+        <button id="reset-token" class="danger" aria-haspopup="dialog">Replace token</button>
+      </div>
     </section>
-    <p id="feedback" role="alert"></p>
-    <button id="quit" class="secondary">Quit TimeTracker</button>
+    <section class="section" aria-labelledby="connected-browsers-title">
+      <h2 id="connected-browsers-title">Connected browsers</h2>
+      <div id="browser-connections" aria-live="polite" aria-atomic="true">
+        <p id="no-browsers">No browsers connected</p>
+        <ul id="connected-browsers" hidden></ul>
+      </div>
+    </section>
+    <footer class="actions">
+      <button id="close">Close</button>
+    </footer>
   </main>
+  <p id="feedback" role="status"></p>
+  <dialog id="replace-dialog" aria-labelledby="replace-title" aria-describedby="replace-description">
+    <h2 id="replace-title">Replace pairing token?</h2>
+    <p id="replace-description">This disconnects all browsers. Use the new token to pair them again.</p>
+    <div class="actions">
+      <button id="cancel-replace" autofocus>Cancel</button>
+      <button id="confirm-replace" class="danger">Replace token</button>
+    </div>
+  </dialog>
 </body>
 </html>
