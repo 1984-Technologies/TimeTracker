@@ -40,7 +40,7 @@ export class EventCollector {
       const revision = this.revisions.get(windowId);
       void this.api.tabs.get(tabId).then((tab) => {
         if (this.revisions.get(windowId) !== revision || tab.incognito) return;
-        this.updateMetadata(tabId, windowId, tab.title, pageDomain(tab.url), at);
+        this.updateMetadata(tabId, windowId, tab.title, pageDomain(tab.url), Math.max(this.now(), at + 1));
       }).catch(() => { /* The tab may have closed before get() completed. */ });
     });
     this.api.tabs.onUpdated.addListener((tabId, change, tab) => {
@@ -71,7 +71,7 @@ export class EventCollector {
         const revision = this.revisions.get(windowId);
         void this.api.tabs.get(addedId).then((tab) => {
           if (this.revisions.get(windowId) === revision && !tab.incognito) {
-            this.updateMetadata(addedId, windowId, tab.title, pageDomain(tab.url), at);
+            this.updateMetadata(addedId, windowId, tab.title, pageDomain(tab.url), Math.max(this.now(), at + 1));
           }
         }).catch(() => {});
       }

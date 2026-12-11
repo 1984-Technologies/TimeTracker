@@ -18,8 +18,11 @@ export interface Settings {
   token?: string;
   port: number;
   collectTitles: boolean;
+  embeddings?: boolean;
   revision: string;
 }
+
+export type EmbeddingState = "disabled" | "waiting" | "unsupported" | "preparing" | "ready" | "error";
 
 export type ConnectionState =
   | "not_paired"

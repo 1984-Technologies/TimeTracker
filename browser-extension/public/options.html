@@ -53,6 +53,16 @@
           <button class="primary" type="submit">Save and connect</button>
         </div>
       </form>
+      <section class="embedding-settings" aria-labelledby="embeddings-title">
+        <h2 id="embeddings-title">Local tab classification</h2>
+        <p>Use an on-device model to help classify tabs. First use downloads about 335 MB. Turning it off keeps the model cached.</p>
+        <label class="row checkbox-row">
+          <span>Use local embeddings</span>
+          <input id="embeddings" type="checkbox" aria-describedby="embedding-state">
+        </label>
+        <p id="embedding-state" role="status"></p>
+      </section>
+
     </main>
   </body>
 </html>

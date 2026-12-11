@@ -137,3 +137,33 @@ for the installation. A listening port alone does not count as a live browser
 sensor. Other desktop adapters send heartbeats every 30 seconds while available.
 The dashboard groups heartbeats by output type and treats them as stale after
 90 seconds.
+
+## Local tab embeddings
+
+Open the paired extension's settings and enable **Use local embeddings**.
+The desktop client downloads EmbeddingGemma 2 Q8_0 and its native llama.cpp
+runtime on first use (about 335 MB on Linux x64). It verifies the downloads and
+caches the files under `embeddings/` in the client's state directory. After
+setup, inference runs locally and works offline. Turn the setting off to stop
+embedding new observations and leave the files available for future use.
+While a paired browser has embeddings enabled and ready, the client also
+embeds desktop app IDs and any window titles supplied by the OS adapter.
+
+The input contains the hostname and the page title when title collection is
+enabled. The backend receives a 768-element normalized fixed-point vector
+alongside the usual tab metadata. Tab collection continues while the model
+loads or when inference is unavailable. A compatible manually managed
+loopback model server can still be selected with
+`TIMETRACKER_EMBEDDINGS_URL=http://127.0.0.1:9931` on the desktop client.
+The extension toggle also controls inference with this override.
+
+The CPU benchmark uses 24 synthetic English and Russian titles with four
+inference threads. Accuracy is the closest centroid before production
+confidence thresholds. This is a small comparison of the two models.
+
+| Model | Download | Median per title | English | Russian |
+| --- | ---: | ---: | ---: | ---: |
+| EmbeddingGemma 2 Q8_0 | 310 MB | 96 ms | 11/12 | 11/12 |
+| MiniLM L6 v2 Q8_0 | 25 MB | 14 ms | 11/12 | 3/12 |
+
+The managed runtime currently uses CPU inference.

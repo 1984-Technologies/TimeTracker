@@ -203,12 +203,15 @@ fn observation_type_to_proto(observation_type: &timetracker_model::ObservationTy
 fn observation_to_proto(observation: &ObservationKind) -> event_message::Kind {
     match observation {
         ObservationKind::IdleChanged { idle } => event_message::Kind::IdleChanged(*idle),
-        ObservationKind::FocusedApplicationChanged { app_id, title } => {
-            event_message::Kind::FocusedApplicationChanged(FocusedApplicationChangedMessage {
-                app_id: app_id.clone(),
-                title: title.clone(),
-            })
-        }
+        ObservationKind::FocusedApplicationChanged {
+            app_id,
+            title,
+            embedding_gemma_2,
+        } => event_message::Kind::FocusedApplicationChanged(FocusedApplicationChangedMessage {
+            app_id: app_id.clone(),
+            title: title.clone(),
+            embedding_gemma_2: embedding_gemma_2.iter().copied().map(i32::from).collect(),
+        }),
         ObservationKind::KeyboardButtonPressed { key } => {
             event_message::Kind::KeyboardButtonPressed(KeyboardButtonPressedMessage {
                 key: key.clone(),
@@ -233,12 +236,14 @@ fn observation_to_proto(observation: &ObservationKind) -> event_message::Kind {
             tab_id,
             title,
             domain,
+            embedding_gemma_2,
         } => event_message::Kind::ActiveBrowserTabChanged(ActiveBrowserTabChangedMessage {
             source_id: source_id.clone(),
             window_id: *window_id,
             tab_id: *tab_id,
             title: title.clone(),
             domain: domain.clone(),
+            embedding_gemma_2: embedding_gemma_2.iter().copied().map(i32::from).collect(),
         }),
         ObservationKind::ActiveBrowserTabTitleChanged {
             source_id,
@@ -246,6 +251,7 @@ fn observation_to_proto(observation: &ObservationKind) -> event_message::Kind {
             tab_id,
             title,
             domain,
+            embedding_gemma_2,
         } => {
             event_message::Kind::ActiveBrowserTabTitleChanged(ActiveBrowserTabTitleChangedMessage {
                 source_id: source_id.clone(),
@@ -253,6 +259,7 @@ fn observation_to_proto(observation: &ObservationKind) -> event_message::Kind {
                 tab_id: *tab_id,
                 title: title.clone(),
                 domain: domain.clone(),
+                embedding_gemma_2: embedding_gemma_2.iter().copied().map(i32::from).collect(),
             })
         }
         ObservationKind::BrowserWindowFocusChanged {
@@ -319,6 +326,7 @@ mod tests {
             device_id: DeviceId(Uuid::new_v4()),
             occurred_at: OffsetDateTime::UNIX_EPOCH,
             kind: EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![123; timetracker_model::EMBEDDING_GEMMA_2_DIMENSIONS],
                 app_id: "com.example.App".to_owned(),
                 title: None,
             }),
@@ -330,6 +338,10 @@ mod tests {
         };
         assert_eq!(app.app_id, "com.example.App");
         assert_eq!(app.title, None);
+        assert_eq!(
+            app.embedding_gemma_2,
+            vec![123; timetracker_model::EMBEDDING_GEMMA_2_DIMENSIONS]
+        );
     }
 
     struct MockUploader {

@@ -118,6 +118,7 @@ async fn forwards_live_events_without_responses_deduplication_or_reordering() {
                 tab_id: tab,
                 title: Some("Rust 🦀".into()),
                 domain: None,
+                embedding_gemma_2: Vec::new(),
             }
         );
     }

@@ -351,6 +351,7 @@ mod tests {
             window_title: Some("timeline.rs — timetracker — Visual Studio Code".to_owned()),
             browser_domain: None,
             browser_title: None,
+            embedding_gemma_2: Default::default(),
         };
         assert_eq!(
             RuleBasedClassifier.classify(&ctx_vscode),
@@ -364,6 +365,7 @@ mod tests {
             window_title: Some("TimeTracker [~/RustRoverProjects/TimeTracker] – mod.rs".to_owned()),
             browser_domain: None,
             browser_title: None,
+            embedding_gemma_2: Default::default(),
         };
         assert_eq!(
             RuleBasedClassifier.classify(&ctx_rustrover),
@@ -377,6 +379,7 @@ mod tests {
             window_title: None,
             browser_domain: Some("github.com".to_owned()),
             browser_title: Some("Pull requests · 1984-technologies/timetracker".to_owned()),
+            embedding_gemma_2: Default::default(),
         };
         assert_eq!(
             RuleBasedClassifier.classify(&ctx_browser_domain),
@@ -390,6 +393,7 @@ mod tests {
             window_title: Some("std::time::Duration - Rust — Mozilla Firefox".to_owned()),
             browser_domain: None,
             browser_title: None,
+            embedding_gemma_2: Default::default(),
         };
         assert_eq!(
             RuleBasedClassifier.classify(&ctx_firefox_docs),

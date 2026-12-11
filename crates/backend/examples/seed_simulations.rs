@@ -141,6 +141,7 @@ fn build_jiggler_events(now: OffsetDateTime) -> Vec<Event> {
         make_event(
             start + Duration::seconds(1),
             EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![],
                 app_id: "jetbrains-rustrover".into(),
                 title: Some("TimeTracker – main.rs".into()),
             }),
@@ -173,6 +174,7 @@ fn build_bezier_bot_events(now: OffsetDateTime) -> Vec<Event> {
         make_event(
             start + Duration::seconds(1),
             EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![],
                 app_id: "org.mozilla.firefox".into(),
                 title: Some(
                     "1984-technologies/timetracker: Pull Requests — Mozilla Firefox".into(),
@@ -215,6 +217,7 @@ fn build_replay_bot_events(now: OffsetDateTime) -> Vec<Event> {
         make_event(
             start + Duration::seconds(1),
             EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![],
                 app_id: "code".into(),
                 title: Some("lib.rs — TimeTracker — Visual Studio Code".into()),
             }),
@@ -257,6 +260,7 @@ fn build_mixed_shift_events(now: OffsetDateTime) -> Vec<Event> {
         make_event(
             start + Duration::seconds(1),
             EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![],
                 app_id: "jetbrains-rustrover".into(),
                 title: Some("TimeTracker – fitts.rs".into()),
             }),
@@ -286,6 +290,7 @@ fn build_mixed_shift_events(now: OffsetDateTime) -> Vec<Event> {
     events.push(make_event(
         bot_switch,
         EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+            embedding_gemma_2: vec![],
             app_id: "org.mozilla.firefox".into(),
             title: Some("Documentation - Rust — Mozilla Firefox".into()),
         }),

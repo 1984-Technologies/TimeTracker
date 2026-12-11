@@ -404,6 +404,7 @@ async fn postgres_analytics_reconstructs_timeline_and_reads_input_summaries() {
             device_id: device,
             occurred_at: base - time::Duration::seconds(30),
             kind: EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![],
                 app_id: "code".to_owned(),
                 title: Some("analytics.rs — timetracker — Visual Studio Code".to_owned()),
             }),

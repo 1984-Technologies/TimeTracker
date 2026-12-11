@@ -263,12 +263,14 @@ fn action(event: &Event) -> Option<UserAction> {
         EventKind::Observation(ObservationKind::IdleChanged { idle }) => {
             UserActionKind::IdleChanged { idle: *idle }
         }
-        EventKind::Observation(ObservationKind::FocusedApplicationChanged { app_id, title }) => {
-            UserActionKind::FocusedApplicationChanged {
-                app_id: app_id.clone(),
-                title: title.clone(),
-            }
-        }
+        EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+            app_id,
+            title,
+            ..
+        }) => UserActionKind::FocusedApplicationChanged {
+            app_id: app_id.clone(),
+            title: title.clone(),
+        },
         EventKind::AdapterStatus {
             adapter_id,
             observation_type,
@@ -603,7 +605,7 @@ fn map_event_to_telemetry(event: Event) -> Option<crate::analytics::TelemetryEve
             ObservationKind::SystemSleepChanged { sleeping } => {
                 TelemetryKind::SessionBoundary { active: !sleeping }
             }
-            ObservationKind::FocusedApplicationChanged { app_id, title } => {
+            ObservationKind::FocusedApplicationChanged { app_id, title, .. } => {
                 TelemetryKind::WindowFocus { app_id, title }
             }
             ObservationKind::ActiveBrowserTabChanged {
@@ -612,6 +614,7 @@ fn map_event_to_telemetry(event: Event) -> Option<crate::analytics::TelemetryEve
                 tab_id,
                 title,
                 domain,
+                embedding_gemma_2,
             }
             | ObservationKind::ActiveBrowserTabTitleChanged {
                 source_id,
@@ -619,12 +622,14 @@ fn map_event_to_telemetry(event: Event) -> Option<crate::analytics::TelemetryEve
                 tab_id,
                 title,
                 domain,
+                embedding_gemma_2,
             } => TelemetryKind::BrowserTab {
                 source_id,
                 window_id,
                 tab_id,
                 title,
                 domain,
+                embedding_gemma_2: embedding_gemma_2.into(),
             },
             ObservationKind::BrowserWindowFocusChanged {
                 source_id,

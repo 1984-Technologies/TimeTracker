@@ -1,4 +1,4 @@
-use std::{fmt, time::Duration};
+use std::{fmt, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -35,6 +35,7 @@ pub enum TelemetryKind {
         tab_id: i64,
         title: Option<String>,
         domain: Option<String>,
+        embedding_gemma_2: Arc<[i16]>,
     },
     /// Фокус окна браузера.
     BrowserFocus {
@@ -82,6 +83,8 @@ pub struct WorkContext {
     pub window_title: Option<String>,
     pub browser_domain: Option<String>,
     pub browser_title: Option<String>,
+    #[serde(skip)]
+    pub embedding_gemma_2: Arc<[i16]>,
 }
 
 /// Категория активности.

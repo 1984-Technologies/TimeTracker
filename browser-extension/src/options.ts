@@ -1,5 +1,5 @@
 import { extensionApi, type ExtensionApi } from "./browser";
-import { connectionPort, pairingToken, type ConnectionState } from "./protocol";
+import { connectionPort, pairingToken, type ConnectionState, type EmbeddingState } from "./protocol";
 
 const labels: Record<ConnectionState, [string, string]> = {
   not_paired: ["Not paired", ""],
@@ -9,11 +9,22 @@ const labels: Record<ConnectionState, [string, string]> = {
   client_unreachable: ["Client unreachable", "Check that TimeTracker is running and the port matches."],
 };
 
+const embeddingLabels: Record<EmbeddingState, string> = {
+  disabled: "Off",
+  waiting: "Waiting for the paired TimeTracker client.",
+  unsupported: "Update the TimeTracker desktop client to use local embeddings.",
+  preparing: "Preparing the local model…",
+  ready: "Local model ready",
+  error: "Could not prepare the model. Turn embeddings off and on to retry.",
+};
+
 interface Reply {
   ok: boolean;
   error?: string;
   state?: ConnectionState;
   hasToken?: boolean;
+  embeddingsEnabled?: boolean;
+  embeddingState?: EmbeddingState;
   settings?: { token?: string; port: number; collectTitles: boolean };
 }
 
@@ -22,6 +33,8 @@ export async function mountOptions(doc: Document, api: ExtensionApi): Promise<()
   const token = doc.querySelector<HTMLInputElement>("#token")!;
   const port = doc.querySelector<HTMLInputElement>("#port")!;
   const titles = doc.querySelector<HTMLInputElement>("#titles")!;
+  const embeddings = doc.querySelector<HTMLInputElement>("#embeddings")!;
+  const embeddingState = doc.querySelector<HTMLElement>("#embedding-state")!;
   const reveal = doc.querySelector<HTMLButtonElement>("#reveal")!;
   const forget = doc.querySelector<HTMLButtonElement>("#forget")!;
   const retry = doc.querySelector<HTMLButtonElement>("#retry")!;
@@ -41,6 +54,11 @@ export async function mountOptions(doc: Document, api: ExtensionApi): Promise<()
       status.textContent = label;
       status.dataset.state = reply.state;
       detail.textContent = description;
+    }
+    if (reply.embeddingsEnabled !== undefined) embeddings.checked = reply.embeddingsEnabled;
+    if (reply.embeddingState && Object.hasOwn(embeddingLabels, reply.embeddingState)) {
+      const label = embeddingLabels[reply.embeddingState];
+      if (embeddingState.textContent !== label) embeddingState.textContent = label;
     }
     forget.disabled = !reply.hasToken;
     retry.disabled = !reply.hasToken;
@@ -65,6 +83,19 @@ export async function mountOptions(doc: Document, api: ExtensionApi): Promise<()
     reveal.textContent = show ? "Hide" : "Show";
     reveal.setAttribute("aria-pressed", String(show));
   };
+  embeddings.addEventListener("change", () => {
+    const enabled = embeddings.checked;
+    if (busy) {
+      embeddings.checked = !enabled;
+      return;
+    }
+    void action(async () => {
+      embeddings.disabled = true;
+      try { render(await send({ type: "embeddings", enabled })); }
+      catch (cause) { embeddings.checked = !enabled; throw cause; }
+      finally { embeddings.disabled = false; }
+    });
+  });
   reveal.addEventListener("click", () => setTokenVisibility(token.type === "password"));
   form.addEventListener("submit", (event) => {
     event.preventDefault();

@@ -49,6 +49,8 @@ pub enum ObservationKind {
     FocusedApplicationChanged {
         app_id: String,
         title: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        embedding_gemma_2: Vec<i16>,
     },
     KeyboardButtonPressed {
         key: String,
@@ -72,6 +74,8 @@ pub enum ObservationKind {
         title: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         domain: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        embedding_gemma_2: Vec<i16>,
     },
     ActiveBrowserTabTitleChanged {
         source_id: String,
@@ -80,6 +84,8 @@ pub enum ObservationKind {
         title: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         domain: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        embedding_gemma_2: Vec<i16>,
     },
     BrowserWindowFocusChanged {
         source_id: String,
@@ -145,3 +151,5 @@ pub fn normalize_browser_domain(value: &str) -> Option<String> {
         }))
     .then(|| host.to_ascii_lowercase())
 }
+
+pub const EMBEDDING_GEMMA_2_DIMENSIONS: usize = 768;

@@ -1,11 +1,12 @@
-use std::{io, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
-use timetracker_model::{AdapterStatus, ObservationType};
+use timetracker_model::{AdapterStatus, Observation, ObservationType};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     sync::{mpsc, watch},
+    task::JoinSet,
     time::{Instant, MissedTickBehavior},
 };
 use tokio_tungstenite::{
@@ -18,6 +19,8 @@ use super::protocol::{self, Incoming};
 use crate::{
     ClientError,
     adapters::{AdapterOutput, DesktopAdapter},
+    embedding::{EnabledEmbeddings, TabEmbedder},
+    embedding_runtime::ManagedEmbeddings,
 };
 
 /// Maximum complete UTF-8 message size, including reassembled fragments.
@@ -50,6 +53,7 @@ pub struct BrowserSessionAdapter<Connection> {
     pub source_id: String,
     /// The established, authenticated WebSocket connection.
     pub connection: Connection,
+    embeddings: Option<Arc<ManagedEmbeddings>>,
 }
 
 impl<Connection> BrowserSessionAdapter<Connection> {
@@ -57,7 +61,12 @@ impl<Connection> BrowserSessionAdapter<Connection> {
         Self {
             source_id,
             connection,
+            embeddings: None,
         }
+    }
+    pub(crate) fn with_embeddings(mut self, embeddings: Option<Arc<ManagedEmbeddings>>) -> Self {
+        self.embeddings = embeddings;
+        self
     }
 }
 
@@ -100,11 +109,20 @@ where
         io::Error::new(io::ErrorKind::InvalidData, reason).into()
     }
 
+    async fn embedding_status(&mut self, status: &str) -> Result<(), ClientError> {
+        let message = serde_json::json!({"v":1, "type":"embedding_status", "status":status});
+        self.send(Message::text(message.to_string())).await
+    }
+
     async fn collect(&mut self, output: &mpsc::Sender<AdapterOutput>) -> Result<(), ClientError> {
         let mut heartbeat =
             tokio::time::interval_at(Instant::now() + HEARTBEAT_INTERVAL, HEARTBEAT_INTERVAL);
         heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut pending_pong: Option<(String, Instant)> = None;
+        let mut startup = JoinSet::new();
+        let mut inferences = JoinSet::<(Observation, Option<Vec<i16>>, u64)>::new();
+        let mut active: Option<EnabledEmbeddings> = None;
+        let mut generation = 0_u64;
 
         loop {
             let deadline = pending_pong.as_ref().map(|(_, deadline)| *deadline);
@@ -122,6 +140,30 @@ where
                     let ping = serde_json::json!({"v": 1, "type": "ping", "id": id});
                     self.send(Message::text(ping.to_string())).await?;
                     pending_pong = Some((id, Instant::now() + HEARTBEAT_TIMEOUT));
+                    continue;
+                }
+                Some(result) = startup.join_next(), if !startup.is_empty() => {
+                    match result {
+                        Ok(Ok(model)) => {
+                            active = Some(EnabledEmbeddings::new(model));
+                            self.embedding_status("ready").await?;
+                        }
+                        Ok(Err(error)) => {
+                            tracing::warn!(%error, "Could not start local tab embeddings");
+                            self.embedding_status("error").await?;
+                        }
+                        Err(error) if error.is_cancelled() => {}
+                        Err(_) => self.embedding_status("error").await?,
+                    }
+                    continue;
+                }
+                Some(result) = inferences.join_next(), if !inferences.is_empty() => {
+                    if let Ok((mut observation, vector, started)) = result {
+                        if started == generation && let Some(vector) = vector {
+                            TabEmbedder::attach(&mut observation, vector);
+                        }
+                        let _ = output.try_send(AdapterOutput::Observation(observation));
+                    }
                     continue;
                 }
                 received = self.connection.next() => received,
@@ -161,7 +203,37 @@ where
             };
 
             match protocol::decode(&text, &self.source_id) {
+                Ok(Incoming::EmbeddingSettings(false)) => {
+                    generation = generation.wrapping_add(1);
+                    startup.abort_all();
+                    startup.detach_all();
+                    active = None;
+                    self.embedding_status("disabled").await?;
+                }
+                Ok(Incoming::EmbeddingSettings(true)) => {
+                    if active.is_some() {
+                        self.embedding_status("ready").await?;
+                    } else if startup.is_empty() {
+                        if let Some(manager) = self.embeddings.clone() {
+                            self.embedding_status("preparing").await?;
+                            startup.spawn(async move { manager.start().await });
+                        } else {
+                            self.embedding_status("unsupported").await?;
+                        }
+                    }
+                }
                 Ok(Incoming::Observation(observation)) => {
+                    if inferences.len() < 4
+                        && let Some(model) = active.as_ref().map(|active| Arc::clone(&active.0))
+                        && let Some(input) = TabEmbedder::input(&observation)
+                    {
+                        let started = generation;
+                        inferences.spawn(async move {
+                            let vector = model.embed(&input).await.ok();
+                            (observation, vector, started)
+                        });
+                        continue;
+                    }
                     // A full intake is an accepted loss. Never await capacity or create an outbox.
                     match output.try_send(AdapterOutput::Observation(observation)) {
                         Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => {}

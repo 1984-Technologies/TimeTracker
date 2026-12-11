@@ -25,7 +25,7 @@ subtle = "2.5"
 time.workspace = true
 timetracker-model = { path = "../model" }
 timetracker-proto = { path = "../proto" }
-tokio = { workspace = true, features = ["signal", "net", "io-util"] }
+tokio = { workspace = true, features = ["signal", "net", "io-util", "fs", "process"] }
 tokio-tungstenite = "0.28"
 tonic.workspace = true
 tracing = "0.1"

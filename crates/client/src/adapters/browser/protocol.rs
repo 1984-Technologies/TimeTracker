@@ -16,6 +16,10 @@ pub enum Message {
         occurred_at_ms: i64,
         event: BrowserEvent,
     },
+    EmbeddingSettings {
+        v: u8,
+        enabled: bool,
+    },
     Ping {
         v: u8,
         id: String,
@@ -57,6 +61,7 @@ pub enum BrowserEvent {
 
 pub enum Incoming {
     Observation(Observation),
+    EmbeddingSettings(bool),
     Ping(String),
     Pong(String),
     PeerError,
@@ -76,6 +81,7 @@ pub fn decode(text: &str, authenticated_source: &str) -> Result<Incoming, &'stat
         serde_json::from_str(text).map_err(|_| "Invalid browser message shape.")?;
     let version = match &message {
         Message::Event { v, .. }
+        | Message::EmbeddingSettings { v, .. }
         | Message::Ping { v, .. }
         | Message::Pong { v, .. }
         | Message::Error { v, .. } => *v,
@@ -118,6 +124,7 @@ pub fn decode(text: &str, authenticated_source: &str) -> Result<Incoming, &'stat
                         title,
                         domain: domain
                             .and_then(|value| timetracker_model::normalize_browser_domain(&value)),
+                        embedding_gemma_2: Vec::new(),
                     }
                 }
                 BrowserEvent::ActiveTabTitle {
@@ -135,6 +142,7 @@ pub fn decode(text: &str, authenticated_source: &str) -> Result<Incoming, &'stat
                         title,
                         domain: domain
                             .and_then(|value| timetracker_model::normalize_browser_domain(&value)),
+                        embedding_gemma_2: Vec::new(),
                     }
                 }
                 BrowserEvent::WindowFocus { window_id, focused } => {
@@ -152,6 +160,7 @@ pub fn decode(text: &str, authenticated_source: &str) -> Result<Incoming, &'stat
             };
             Ok(Incoming::Observation(Observation { occurred_at, kind }))
         }
+        Message::EmbeddingSettings { enabled, .. } => Ok(Incoming::EmbeddingSettings(enabled)),
         Message::Ping { id, .. } if !id.is_empty() => Ok(Incoming::Ping(id)),
         Message::Pong { id, .. } if !id.is_empty() => Ok(Incoming::Pong(id)),
         Message::Error { code, message, .. } => {
@@ -217,6 +226,7 @@ mod tests {
                         tab_id: MAX_SAFE_INTEGER,
                         title,
                         domain: Some("docs.rs".into()),
+                        embedding_gemma_2: Vec::new(),
                     }
                 } else {
                     ObservationKind::ActiveBrowserTabTitleChanged {
@@ -225,6 +235,7 @@ mod tests {
                         tab_id: MAX_SAFE_INTEGER,
                         title,
                         domain: Some("docs.rs".into()),
+                        embedding_gemma_2: Vec::new(),
                     }
                 };
                 assert_eq!(actual.kind, expected);
@@ -343,6 +354,9 @@ mod tests {
             r#"{"v":1,"type":"pong","id":1}"#,
             r#"{"v":2,"type":"ping","id":"x"}"#,
             r#"{"v":1,"type":"ping","id":"x","event":{}}"#,
+            r#"{"v":1,"type":"embedding_settings","enabled":"true"}"#,
+            r#"{"v":1,"type":"embedding_settings"}"#,
+            r#"{"v":2,"type":"embedding_settings","enabled":true}"#,
             r#"{"v":1,"v":1,"type":"ping","id":"x"}"#,
         ] {
             assert!(decode(text, SOURCE).is_err(), "accepted {text}");
@@ -353,6 +367,13 @@ mod tests {
         assert!(
             matches!(decode(r#"{"v":1,"type":"pong","id":"x"}"#, SOURCE).unwrap(), Incoming::Pong(id) if id == "x")
         );
+        for enabled in [true, false] {
+            let text = format!(r#"{{"v":1,"type":"embedding_settings","enabled":{enabled}}}"#);
+            assert!(matches!(
+                decode(&text, SOURCE).unwrap(),
+                Incoming::EmbeddingSettings(value) if value == enabled
+            ));
+        }
         assert!(matches!(
             decode(
                 r#"{"v":1,"type":"error","code":"failed","message":"peer text"}"#,

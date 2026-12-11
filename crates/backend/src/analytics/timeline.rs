@@ -1,4 +1,4 @@
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use time::{Duration as TimeDuration, OffsetDateTime};
 
@@ -13,6 +13,7 @@ use super::{
 struct BrowserTab {
     title: Option<String>,
     domain: Option<String>,
+    embedding_gemma_2: Arc<[i16]>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -49,6 +50,7 @@ impl TrackerState {
                 window_id,
                 title,
                 domain,
+                embedding_gemma_2,
                 ..
             } => {
                 self.session_active = true;
@@ -57,6 +59,7 @@ impl TrackerState {
                     BrowserTab {
                         title: title.clone(),
                         domain: domain.clone(),
+                        embedding_gemma_2: Arc::clone(embedding_gemma_2),
                     },
                 );
             }
@@ -101,6 +104,9 @@ impl TrackerState {
             window_title: self.window_title.clone(),
             browser_domain: tab.and_then(|tab| tab.domain.clone()),
             browser_title: tab.and_then(|tab| tab.title.clone()),
+            embedding_gemma_2: tab
+                .map(|tab| Arc::clone(&tab.embedding_gemma_2))
+                .unwrap_or_default(),
         })
     }
 }
@@ -426,6 +432,7 @@ mod tests {
                     tab_id: 10,
                     title: Some("YouTube".to_owned()),
                     domain: Some("youtube.com".to_owned()),
+                    embedding_gemma_2: Arc::default(),
                 },
             ),
             ev(
@@ -444,6 +451,7 @@ mod tests {
                     tab_id: 20,
                     title: Some("Background".to_owned()),
                     domain: Some("example.org".to_owned()),
+                    embedding_gemma_2: Arc::default(),
                 },
             ),
             ev(
