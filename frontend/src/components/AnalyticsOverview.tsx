@@ -5,11 +5,10 @@ import {
     Clock,
     Layers,
     Repeat,
-    ShieldAlert,
-    ShieldCheck,
 } from "lucide-react";
+import { activityCategories } from "../analytics";
 import { formatDateTime } from "../lib";
-import type { AnalyticsReport } from "../types";
+import type { AnalyticsReport, TabLabel } from "../types";
 
 interface AnalyticsOverviewProps {
     report: AnalyticsReport;
@@ -38,33 +37,12 @@ function formatDetailedDuration(ms: number): string {
 
 function confidencePresentation(confidence: number) {
     const pct = Math.round(Math.max(0, Math.min(1, confidence)) * 100);
-    if (pct >= 80) {
-        return {
-            pct,
-            label: "Natural behavior",
-            badgeClass: "border-emerald-200 bg-emerald-50 text-emerald-800",
-            Icon: ShieldCheck,
-        };
-    }
-    if (pct >= 50) {
-        return {
-            pct,
-            label: "Needs review",
-            badgeClass: "border-amber-200 bg-amber-50 text-amber-800",
-            Icon: ShieldAlert,
-        };
-    }
-    return {
-        pct,
-        label: "Anomalous pattern",
-        badgeClass: "border-red-200 bg-red-50 text-red-800",
-        Icon: ShieldAlert,
-    };
+    const label = pct >= 80 ? "Natural behavior" : pct >= 50 ? "Needs review" : "Anomalous pattern";
+    return { pct, label };
 }
 
 export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
     const confidence = confidencePresentation(report.overall_human_confidence);
-    const ConfidenceIcon = confidence.Icon;
 
     const deepWorkShare =
         report.active_work_ms > 0
@@ -75,32 +53,16 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
     const switchesPerHour =
         activeHours >= 0.05 ? Math.round(report.context_switches / activeHours) : null;
 
-    const categories = [
-        {
-            key: "deep",
-            label: "Deep work",
-            ms: report.deep_work_ms,
-            color: "#237a63",
-        },
-        {
-            key: "comm",
-            label: "Communication",
-            ms: report.communication_ms,
-            color: "#4f6fa8",
-        },
-        {
-            key: "distraction",
-            label: "Distraction",
-            ms: report.distraction_ms,
-            color: "#c75d69",
-        },
-        {
-            key: "uncategorized",
-            label: "Uncategorized",
-            ms: report.uncategorized_ms,
-            color: "#94a3b8",
-        },
-    ];
+    const durations: Record<TabLabel, number> = {
+        deep_work: report.deep_work_ms,
+        communication: report.communication_ms,
+        distraction: report.distraction_ms,
+        uncategorized: report.uncategorized_ms,
+    };
+    const categories = (Object.keys(durations) as TabLabel[]).map((key) => {
+        const [label, color] = activityCategories[key];
+        return { key, label, color, ms: durations[key] };
+    });
 
     const allFlags = report.verdicts.flatMap((verdict) =>
         verdict.flags.map((flag) => ({ ...flag, detector: verdict.detector })),
@@ -125,45 +87,40 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
                     </div>
                 </div>
 
-                <div
-                    className={`inline-flex w-fit items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold ${confidence.badgeClass}`}
-                >
-                    <ConfidenceIcon className="size-4 shrink-0" aria-hidden="true" />
-                    <span>{confidence.pct}% human confidence</span>
-                    <span className="opacity-70">· {confidence.label}</span>
-                </div>
+                <p className="text-xs text-slate-600">
+                    {confidence.label} ({confidence.pct}% human confidence)
+                </p>
             </div>
 
             {/* 4 карточки сводных метрик */}
-            <div className="grid grid-cols-1 gap-4 px-5 pt-5 sm:grid-cols-2 lg:grid-cols-4 sm:px-6">
-                <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
+            <div className="grid grid-cols-1 gap-x-6 px-5 pt-2 sm:grid-cols-2 lg:grid-cols-4 sm:px-6">
+                <div className="min-w-0 border-b border-slate-200 py-3 last:border-b-0 lg:border-b-0">
                     <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-                        <span>Active work</span>
+                        <span>Active time</span>
                         <Clock className="size-4 text-slate-400" aria-hidden="true" />
                     </div>
                     <p className="mt-2 text-2xl font-semibold tracking-tight text-ink">
                         {formatDetailedDuration(report.active_work_ms)}
                     </p>
                     <p className="mt-1 text-xs text-slate-400">
-                        {formatDetailedDuration(report.idle_time_ms)} idle ·{" "}
-                        {formatDetailedDuration(report.total_tracked_ms)} tracked
+                        {formatDetailedDuration(report.idle_time_ms)} idle, {formatDetailedDuration(report.total_tracked_ms)} tracked
                     </p>
                 </div>
 
-                <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
+                <div className="min-w-0 border-b border-slate-200 py-3 last:border-b-0 lg:border-b-0">
                     <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-                        <span>Deep work</span>
+                        <span>Work</span>
                         <Layers className="size-4 text-accent" aria-hidden="true" />
                     </div>
                     <p className="mt-2 text-2xl font-semibold tracking-tight text-ink">
                         {formatDetailedDuration(report.deep_work_ms)}
                     </p>
                     <p className="mt-1 text-xs text-slate-400">
-                        {deepWorkShare}% of active work time
+                        {deepWorkShare}% of active time
                     </p>
                 </div>
 
-                <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
+                <div className="min-w-0 border-b border-slate-200 py-3 last:border-b-0 lg:border-b-0">
                     <div className="flex items-center justify-between text-xs font-medium text-slate-500">
                         <span>Median focus streak</span>
                         <Brain className="size-4 text-[#4f6fa8]" aria-hidden="true" />
@@ -172,13 +129,13 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
                         {formatDetailedDuration(report.median_focus_streak_ms)}
                     </p>
                     <p className="mt-1 text-xs text-slate-400">
-                        Longest deep-work flow: {formatDetailedDuration(report.longest_deep_work_streak_ms)}
+                        Longest work streak {formatDetailedDuration(report.longest_deep_work_streak_ms)}
                     </p>
                 </div>
 
-                <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
+                <div className="min-w-0 border-b border-slate-200 py-3 last:border-b-0 lg:border-b-0">
                     <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-                        <span>Context switches</span>
+                        <span>Switches to distraction</span>
                         <Repeat className="size-4 text-slate-400" aria-hidden="true" />
                     </div>
                     <p className="mt-2 text-2xl font-semibold tracking-tight text-ink">
@@ -186,15 +143,15 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
                     </p>
                     <p className="mt-1 text-xs text-slate-400">
                         {switchesPerHour !== null
-                            ? `~${switchesPerHour} switches / active hour`
-                            : "Window & tab transitions"}
+                            ? `~${switchesPerHour} per active hour`
+                            : "From work or communication"}
                     </p>
                 </div>
             </div>
 
             {/* Распределение активного времени по категориям */}
             <div className="px-5 pt-5 sm:px-6">
-                <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
+                <div className="border-t border-slate-200 pt-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
               Time distribution
@@ -234,7 +191,7 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
             
             {/* Разбивка Deep Work по проектам */}
             <div className="px-5 pt-5 sm:px-6">
-                <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
+                <div className="border-t border-slate-200 pt-4">
                     <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
               Projects
@@ -278,7 +235,7 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
             </div>
             {/* Вердикты детекторов и список аномалий */}
             <div className="px-5 py-5 sm:px-6">
-                <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
+                <div className="border-t border-slate-200 pt-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
               Authenticity checks

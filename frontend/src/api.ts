@@ -1,6 +1,6 @@
 import { config } from "./config";
 import { clearSession, getToken, sessionSignal, type TokenResponse } from "./session";
-import type { AnalyticsReport, UserAction, UserSummary } from "./types";
+import type { AnalyticsReport, ClassifierMode, TabLabel, TabObservation, UserAction, UserSummary } from "./types";
 
 export interface AdminAccount { id: string; username: string }
 export interface DeviceSummary { device_id: string; user_id: string }
@@ -75,15 +75,25 @@ export async function getUserActions(
 export function getUserAnalytics(
     userId: string,
     query: ActionsQuery,
+    classifier: ClassifierMode,
     signal?: AbortSignal,
 ): Promise<AnalyticsReport> {
   const params = new URLSearchParams({
     start: query.start,
     end: query.end,
+    classifier,
   });
 
   return request<AnalyticsReport>(
       `/users/${encodeURIComponent(userId)}/analytics?${params.toString()}`,
       signal,
   );
+}
+export function setTabCorrection(userId: string, observation: TabObservation, label: TabLabel | null) {
+  return request<void>(`/users/${encodeURIComponent(userId)}/analytics/tab-correction`, undefined, "PATCH", { observation, label });
+}
+
+
+export function setAppRule(userId: string, appId: string, label: TabLabel | null) {
+  return request<void>(`/users/${encodeURIComponent(userId)}/analytics/app-rule`, undefined, "PATCH", { app_id: appId, label });
 }

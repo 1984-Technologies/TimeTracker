@@ -61,7 +61,43 @@ export interface ProjectBreakdown {
     duration_ms: number;
 }
 
+export type ClassifierMode = "embeddings" | "rules";
+
+export type ActivityLabel = "deep_work" | "communication" | "distraction" | "uncategorized" | "idle";
+
+export type TabLabel = Exclude<ActivityLabel, "idle">;
+export interface TabObservation {
+  device_id: string;
+  event_id: string;
+}
+
+export interface ActivityInterval {
+  start: string;
+  end: string;
+  app: string | null;
+  project: string | null;
+  label: ActivityLabel;
+  is_idle?: boolean;
+  rule_label?: ActivityLabel;
+  embedding_label?: TabLabel | null;
+  tab_observation?: TabObservation;
+  tab_title?: string;
+  tab_domain?: string;
+  corrected_label?: TabLabel;
+  app_rule_label?: TabLabel;
+}
+
+export interface InputSample {
+  end: string;
+  duration_ms: number;
+  keys: number;
+  clicks: number;
+  moves: number;
+}
+
 export interface AnalyticsReport {
+    input_samples?: InputSample[];
+    intervals: ActivityInterval[];
     total_tracked_ms: number;
     active_work_ms: number;
     idle_time_ms: number;
