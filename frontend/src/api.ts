@@ -1,5 +1,5 @@
 import { config } from "./config";
-import { clearSession, getToken, sessionSignal, type TokenResponse } from "./session";
+import { clearSession, sessionSignal, type SessionInfo } from "./session";
 import type { AnalyticsReport, ClassifierMode, TabLabel, TabObservation, UserAction, UserSummary } from "./types";
 
 export interface AdminAccount { id: string; username: string }
@@ -10,17 +10,15 @@ export class ApiError extends Error {
 }
 
 export async function request<T>(path: string, signal?: AbortSignal, method = "GET", body?: unknown, authenticated = true): Promise<T> {
-  const token = authenticated ? getToken() : null;
   const session = sessionSignal();
   const headers: Record<string, string> = { Accept: "application/json" };
-  if (token) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const response = await fetch(`${config.apiBaseUrl}${path}`, {
-    method, headers, signal: authenticated ? AbortSignal.any([session, ...(signal ? [signal] : [])]) : signal,
+    method, headers, credentials: "include", signal: authenticated ? AbortSignal.any([session, ...(signal ? [signal] : [])]) : signal,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (!response.ok) {
-    if (response.status === 401 && token && token === getToken()) clearSession();
+    if (response.status === 401 && authenticated && session === sessionSignal() && !signal?.aborted) clearSession();
     const error = await response.json().catch(() => null) as { message?: string } | null;
     throw new ApiError(response.status, error?.message || `Request failed with status ${response.status}`);
   }
@@ -30,7 +28,13 @@ export async function request<T>(path: string, signal?: AbortSignal, method = "G
   if (authenticated) session.throwIfAborted();
   return value;
 }
-export const login = (username: string, password: string) => request<TokenResponse>("/api/auth/login", undefined, "POST", { username, password }, false);
+export const login = (username: string, password: string) => request<SessionInfo>("/api/auth/session", undefined, "POST", { username, password }, false);
+export const restoreSession = (signal: AbortSignal) => request<SessionInfo>("/api/auth/session", signal);
+
+export async function logout() {
+  await request<void>("/api/auth/logout", undefined, "POST", undefined, false);
+  clearSession();
+}
 export const currentAdmin = (signal?: AbortSignal) => request<AdminAccount>("/api/auth/me", signal);
 export const getAdmins = (signal?: AbortSignal) => request<AdminAccount[]>("/api/admins", signal);
 export const createAdmin = (username: string, password: string) => request<AdminAccount>("/api/admins", undefined, "POST", { username, password });

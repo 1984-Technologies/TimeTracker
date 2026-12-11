@@ -79,6 +79,7 @@ impl HttpDashboardServer {
             .map(|origin| {
                 CorsLayer::new()
                     .allow_origin(AllowOrigin::list([origin]))
+                    .allow_credentials(true)
                     .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::OPTIONS])
                     .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::ACCEPT])
             })

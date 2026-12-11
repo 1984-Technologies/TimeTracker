@@ -20,6 +20,31 @@ test("mock supports JWT login, device approval, errors, pagination, and expiry",
   });
   const login = await fetch(`${origin}/api/auth/login`, { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({username:"admin",password:"change-me-local-only"}) });
   assert.equal(login.status,200);
+  const dashboard = "http://localhost:5173";
+  const cookieLogin = await fetch(`${origin}/api/auth/session`, {
+    method: "POST",
+    headers: { Origin: dashboard, "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "admin", password: "change-me-local-only" }),
+  });
+  assert.equal(cookieLogin.status, 200);
+  assert.equal(cookieLogin.headers.get("Access-Control-Allow-Credentials"), "true");
+  assert.deepEqual(await cookieLogin.json(), { expires_in: 2 });
+  const cookieHeader = cookieLogin.headers.get("Set-Cookie") ?? "";
+  assert.match(cookieHeader, /HttpOnly/);
+  assert.match(cookieHeader, /SameSite=Lax/);
+  const Cookie = cookieHeader.split(";")[0];
+  const restored = await fetch(`${origin}/api/auth/session`, { headers: { Cookie, Origin: dashboard } });
+  assert.equal(restored.status, 200);
+  assert((await restored.json() as { expires_in: number }).expires_in <= 2);
+  const rejected = await fetch(`${origin}/users`, {
+    method: "POST", headers: { Cookie, Origin: "http://localhost:5174" },
+  });
+  assert.equal(rejected.status, 403);
+  const logout = await fetch(`${origin}/api/auth/logout`, {
+    method: "POST", headers: { Cookie, Origin: dashboard },
+  });
+  assert.equal(logout.status, 204);
+  assert.match(logout.headers.get("Set-Cookie") ?? "", /Max-Age=0/);
   const { access_token } = await login.json() as { access_token:string };
   const headers = { Authorization:`Bearer ${access_token}`, "Content-Type":"application/json" };
   assert.equal((await fetch(`${origin}/users`)).status,401);

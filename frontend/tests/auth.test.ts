@@ -6,8 +6,8 @@ import { createServer } from "vite";
 
 // Load browser modules with Vite, keeping the config hotfix owned by PR #47.
 const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null } });
-const { clearSession, getToken, sessionSignal, setSession } = await vite.ssrLoadModule("/src/session.ts") as typeof import("../src/session");
-const { ApiError, changePassword, getUsers } = await vite.ssrLoadModule("/src/api.ts") as typeof import("../src/api");
+const { clearSession, getSessionStatus, sessionSignal, setSession } = await vite.ssrLoadModule("/src/session.ts") as typeof import("../src/session");
+const { ApiError, changePassword, getUsers, logout, restoreSession } = await vite.ssrLoadModule("/src/api.ts") as typeof import("../src/api");
 await vite.close();
 
 const originalFetch = globalThis.fetch;
@@ -23,27 +23,47 @@ test("enrollment accepts only this dashboard's exact path and valid fragment", (
   }
 });
 
-test("private requests carry bearer headers and JSON mutations accept 204", async () => {
-  setSession({access_token:"token",token_type:"Bearer",expires_in:900});
+test("private requests include cookies and JSON mutations accept 204", async () => {
+  setSession({expires_in:900});
   const calls: {url:string;init?:RequestInit}[]=[];
   globalThis.fetch = async (input, init) => {
     calls.push({url:String(input),init});
     return init?.method === "PATCH" ? new Response(null,{status:204}) : Response.json([]);
   };
   assert.deepEqual(await getUsers(),[]);
-  assert.equal((calls[0].init?.headers as Record<string,string>).Authorization,"Bearer token");
+  assert.equal(calls[0].init?.credentials,"include");
+  assert.equal((calls[0].init?.headers as Record<string,string>).Authorization,undefined);
   assert.equal(await changePassword(id,"updated"),undefined);
   assert.equal(calls.at(-1)?.init?.method,"PATCH");
   assert.deepEqual(JSON.parse(String(calls.at(-1)?.init?.body)),{password:"updated"});
 });
 
 test("logout, expiry and 401 discard the token and abort stale work", async () => {
-  setSession({access_token:"token",token_type:"Bearer",expires_in:900});
-  const old=sessionSignal();clearSession();assert(old.aborted);assert.equal(getToken(),null);
-  setSession({access_token:"token",token_type:"Bearer",expires_in:0.01});
-  await new Promise((resolve)=>setTimeout(resolve,25));assert.equal(getToken(),null);
-  setSession({access_token:"new-token",token_type:"Bearer",expires_in:900});
+  setSession({expires_in:900});
+  const old=sessionSignal();
+  globalThis.fetch=async (url, init) => {
+    assert.match(String(url), /\/api\/auth\/logout$/);
+    assert.equal(init?.credentials, "include");
+    return new Response(null, { status: 204 });
+  };
+  await logout();
+  assert(old.aborted);
+  assert.equal(getSessionStatus(),"signedOut");
+  setSession({expires_in:0.01});
+  await new Promise((resolve)=>setTimeout(resolve,25));assert.equal(getSessionStatus(),"signedOut");
+  setSession({expires_in:900});
   const signal=sessionSignal();globalThis.fetch=async()=>Response.json({message:"Expired"},{status:401});
   await assert.rejects(getUsers(),(error:unknown)=>error instanceof ApiError && error.status===401);
-  assert.equal(getToken(),null);assert(signal.aborted);
+  assert.equal(getSessionStatus(),"signedOut");assert(signal.aborted);
+});
+
+
+test("a fresh frontend can restore the session from an HttpOnly cookie", async () => {
+  globalThis.fetch = async (url, init) => {
+    assert.match(String(url), /\/api\/auth\/session$/);
+    assert.equal(init?.credentials, "include");
+    return Response.json({ expires_in: 120 });
+  };
+  setSession(await restoreSession(new AbortController().signal));
+  assert.equal(getSessionStatus(), "signedIn");
 });
