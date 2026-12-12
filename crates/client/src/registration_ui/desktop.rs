@@ -20,7 +20,10 @@ use super::{
 };
 use crate::{
     ClientError,
-    adapters::DesktopAdapter,
+    adapters::{
+        DesktopAdapter,
+        browser::{BrowserAdapterManager, manager::DEFAULT_BROWSER_ADDR, token::PairingTokenStore},
+    },
     registration::{ClientAuthService, DeviceCredentialStore, HttpAuthClient},
 };
 
@@ -37,6 +40,9 @@ struct DesktopState {
     retry: watch::Sender<u64>,
     shutdown: watch::Sender<bool>,
     finished: AtomicBool,
+    tray_available: AtomicBool,
+    pairing: Arc<PairingTokenStore>,
+    browser_manager: BrowserAdapterManager,
     // Retain clipboard ownership on Linux until another application reads it.
     clipboard: Mutex<Option<Clipboard>>,
 }
@@ -48,6 +54,9 @@ struct Snapshot {
     enrollment_url: String,
     qr_svg: String,
     device_id: String,
+    browser_endpoint: String,
+    connected_browsers: Vec<&'static str>,
+    tray_available: bool,
 }
 
 #[tauri::command]
@@ -57,6 +66,9 @@ fn registration_snapshot(state: State<'_, DesktopState>) -> Snapshot {
         enrollment_url: state.url.clone(),
         qr_svg: state.qr_svg.clone(),
         device_id: state.device_id.clone(),
+        browser_endpoint: format!("ws://{}/browser-events", state.browser_manager.bind_addr),
+        connected_browsers: state.browser_manager.connected_browsers(),
+        tray_available: state.tray_available.load(Ordering::SeqCst),
     }
 }
 
@@ -77,21 +89,49 @@ fn open_enrollment_link(state: State<'_, DesktopState>) -> Result<(), &'static s
 
 #[tauri::command]
 fn copy_enrollment_link(state: State<'_, DesktopState>) -> Result<(), &'static str> {
+    copy_text(&state, &state.url)
+}
+
+fn copy_text(state: &DesktopState, text: &str) -> Result<(), &'static str> {
     let mut clipboard = state
         .clipboard
         .lock()
-        .map_err(|_| "Clipboard unavailable. Select and copy the link below.")?;
+        .map_err(|_| "Clipboard unavailable. Show and copy the text instead.")?;
     if clipboard.is_none() {
         *clipboard = Some(
             Clipboard::new()
-                .map_err(|_| "Clipboard unavailable. Select and copy the link below.")?,
+                .map_err(|_| "Clipboard unavailable. Show and copy the text instead.")?,
         );
     }
     clipboard
         .as_mut()
         .unwrap()
-        .set_text(state.url.clone())
-        .map_err(|_| "Could not copy the link. Select and copy it below.")
+        .set_text(text.to_owned())
+        .map_err(|_| "Could not copy. Show and copy the text instead.")
+}
+
+#[tauri::command]
+fn show_browser_pairing_token(state: State<'_, DesktopState>) -> String {
+    state.pairing.current()
+}
+
+#[tauri::command]
+fn copy_browser_pairing_token(state: State<'_, DesktopState>) -> Result<(), &'static str> {
+    copy_text(&state, &state.pairing.current())
+}
+
+#[tauri::command]
+fn regenerate_browser_pairing_token(state: State<'_, DesktopState>) -> Result<(), &'static str> {
+    state
+        .pairing
+        .regenerate()
+        .map(|_| ())
+        .map_err(|_| "Could not save the new pairing token")
+}
+
+#[tauri::command]
+fn close_client(window: tauri::Window) -> Result<(), &'static str> {
+    window.close().map_err(|_| "Could not close the window.")
 }
 
 fn show_main_window(app: &tauri::AppHandle) {
@@ -143,25 +183,30 @@ fn install_tray(app: &tauri::App) -> tauri::Result<()> {
 async fn create_adapters(
     app: &tauri::AppHandle,
 ) -> Result<Vec<Box<dyn DesktopAdapter>>, ClientError> {
-    #[cfg(target_os = "macos")]
-    {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        app.run_on_main_thread(move || {
-            let result = crate::adapters::default_adapters().map(|(runtime, adapters)| {
-                // Tauri drives NSApplication on the main thread. Running the monitor's
-                // second event loop would replace Tauri's delegate and break shutdown.
-                MAC_RUNTIME.with(|slot| *slot.borrow_mut() = Some(runtime));
-                adapters
-            });
-            let _ = tx.send(result);
-        })?;
-        rx.await?
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = app;
-        crate::adapters::default_adapters()
-    }
+    let mut adapters = {
+        #[cfg(target_os = "macos")]
+        {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            app.run_on_main_thread(move || {
+                let result = crate::adapters::default_adapters().map(|(runtime, adapters)| {
+                    // Tauri drives NSApplication on the main thread. Running the monitor's
+                    // second event loop would replace Tauri's delegate and break shutdown.
+                    MAC_RUNTIME.with(|slot| *slot.borrow_mut() = Some(runtime));
+                    adapters
+                });
+                let _ = tx.send(result);
+            })?;
+            rx.await?
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = app;
+            crate::adapters::default_adapters()
+        }
+    }?;
+    let state = app.state::<DesktopState>();
+    adapters.push(Box::new(state.browser_manager.clone()));
+    Ok(adapters)
 }
 
 async fn registration_and_collection(
@@ -229,6 +274,22 @@ pub fn run() -> Result<(), ClientError> {
     let (status, _) = watch::channel(Status::Checking);
     let (retry, retry_rx) = watch::channel(0);
     let (shutdown, shutdown_rx) = watch::channel(false);
+    let browser_addr: std::net::SocketAddr = std::env::var("TIMETRACKER_BROWSER_ADDR")
+        .unwrap_or_else(|_| DEFAULT_BROWSER_ADDR.into())
+        .parse()?;
+    if !browser_addr.ip().is_loopback() {
+        return Err("TIMETRACKER_BROWSER_ADDR must use loopback".into());
+    }
+    let browser_origins = std::env::var("TIMETRACKER_BROWSER_ORIGINS")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|origin| !origin.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let pairing = Arc::new(PairingTokenStore::load()?);
+    let browser_manager = BrowserAdapterManager::new(browser_addr, browser_origins)
+        .with_pairing(Arc::clone(&pairing));
     let state = DesktopState {
         url,
         qr_svg,
@@ -237,6 +298,9 @@ pub fn run() -> Result<(), ClientError> {
         retry,
         shutdown,
         finished: AtomicBool::new(false),
+        tray_available: AtomicBool::new(false),
+        pairing,
+        browser_manager,
         clipboard: Mutex::new(None),
     };
     let app = tauri::Builder::default()
@@ -245,18 +309,39 @@ pub fn run() -> Result<(), ClientError> {
             registration_snapshot,
             retry_registration,
             open_enrollment_link,
-            copy_enrollment_link
+            copy_enrollment_link,
+            show_browser_pairing_token,
+            copy_browser_pairing_token,
+            regenerate_browser_pairing_token,
+            close_client
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                if let Err(error) = window.hide() {
-                    eprintln!("Could not hide TimeTracker to the tray: {error}");
+                if window
+                    .state::<DesktopState>()
+                    .tray_available
+                    .load(Ordering::SeqCst)
+                {
+                    if let Err(error) = window.hide() {
+                        eprintln!("Could not hide TimeTracker to the tray: {error}");
+                    }
+                } else {
+                    window.app_handle().exit(0);
                 }
             }
         })
         .setup(move |app| {
-            install_tray(app)?;
+            match install_tray(app) {
+                Ok(()) => {
+                    app.state::<DesktopState>()
+                        .tray_available
+                        .store(true, Ordering::SeqCst);
+                }
+                Err(error) => {
+                    eprintln!("System tray unavailable; use the client window to quit: {error}")
+                }
+            }
             let handle = app.handle().clone();
             let flow_handle = handle.clone();
             let signal_handle = handle.clone();
