@@ -19,6 +19,7 @@ interface AnalyticsOverviewProps {
 const detectorLabels: Record<string, string> = {
     bucket_cadence_detector: "Input cadence & rhythm",
     fitts_kinematic_detector: "Cursor kinematics (Fitts' Law)",
+    browser_behavior_detector: "Browser behavior",
 };
 
 function formatDetailedDuration(ms: number): string {

@@ -878,7 +878,7 @@ pub fn compute_kinematic_distributions(
         straight[s_idx] += 1;
 
         if bucket.mouse_click_count > 0 {
-            let h_idx = if k.mean_pre_click_hover_ms < 15.0 {
+            let h_idx = if k.mean_pre_click_hover_ms < 5.0 {
                 0
             } else if k.mean_pre_click_hover_ms < 50.0 {
                 1
@@ -914,8 +914,8 @@ pub fn compute_kinematic_distributions(
             bin("> 1.25", straight[3], false),
         ],
         hover_ms_bins: vec![
-            bin("< 15 ms", hover[0], false),
-            bin("15–50 ms", hover[1], true),
+            bin("< 5 ms", hover[0], false),
+            bin("5–50 ms", hover[1], true),
             bin("50–200 ms", hover[2], true),
             bin("> 200 ms", hover[3], true),
         ],

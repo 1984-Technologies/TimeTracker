@@ -333,18 +333,26 @@ fn extract_project_from_title(title: &str) -> Option<String> {
         }
 
         let lower = cleaned.to_ascii_lowercase();
-        if IGNORED_SUFFIXES.iter().any(|&ignored| lower == ignored) {
-            continue;
-        }
-        if IGNORED_SHELLS.iter().any(|&shell| lower == shell) {
-            continue;
-        }
         if lower.starts_with("commit:")
             || lower.ends_with(": zsh")
             || lower.ends_with(": bash")
             || lower.ends_with(": fish")
             || lower.ends_with(": sh")
         {
+            continue;
+        }
+
+        // Формат Konsole "<dir> : <process>", например "TimeTracker : agy" -> "TimeTracker"
+        let cleaned = cleaned.split(" : ").next().unwrap_or(cleaned).trim();
+        if cleaned.is_empty() || cleaned == "~" {
+            continue;
+        }
+
+        let lower = cleaned.to_ascii_lowercase();
+        if IGNORED_SUFFIXES.iter().any(|&ignored| lower == ignored) {
+            continue;
+        }
+        if IGNORED_SHELLS.iter().any(|&shell| lower == shell) {
             continue;
         }
         // Пропускаем имена отдельных файлов с расширением (например, "main.rs", "AnalyticsOverview.tsx")
@@ -448,6 +456,21 @@ mod tests {
         assert_eq!(
             RuleBasedClassifier.classify(&ctx_commit),
             ActivityCategory::DeepWork { project: None }
+        );
+
+        let ctx_konsole_project = WorkContext {
+            app_id: "org.kde.konsole".to_owned(),
+            window_title: Some("TimeTracker : agy — Konsole".to_owned()),
+            browser_domain: None,
+            browser_title: None,
+            browser_window_id: None,
+            browser_tab_id: None,
+        };
+        assert_eq!(
+            RuleBasedClassifier.classify(&ctx_konsole_project),
+            ActivityCategory::DeepWork {
+                project: Some("TimeTracker".to_owned())
+            }
         );
     }
 }

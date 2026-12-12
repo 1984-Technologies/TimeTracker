@@ -144,9 +144,14 @@ impl AuthenticityDetector for FittsKinematicDetector {
                 });
             }
 
-            // 4. Отсутствие паузы зрительной доводки перед кликами (< 15 мс)
+            // 4. Отсутствие паузы зрительной доводки перед кликами:
+            // короткий hover в сочетании с кинематической аномалией, либо устойчиво строго ~0 мс (>= 5 бакетов)
             if let Some(hover_ms) = mean_hover_ms
-                && hover_ms < 15.0
+                && ((hover_ms < 10.0
+                    && (mean_straightness < 1.03
+                        || (0.45..=0.55).contains(&mean_asymmetry)
+                        || mean_alignment < 0.35))
+                    || (click_hovers.len() >= 5 && hover_ms < 2.0))
             {
                 window_anomalous = true;
                 raw_flags.push(AnomalyFlag {
@@ -446,6 +451,42 @@ mod tests {
                     mean_straightness_ratio: 1.07 + (i % 3) as f64 * 0.03,
                     mean_pre_click_hover_ms: 65.0 + (i % 4) as f64 * 15.0,
                     approach_angle_alignment: 0.68 + (i % 3) as f64 * 0.04,
+                },
+            ));
+        }
+
+        let seg = ActivitySegment {
+            start: ts(1000),
+            end: ts(1100),
+            is_idle: false,
+            context: None,
+            category: ActivityCategory::DeepWork { project: None },
+            buckets,
+        };
+
+        let verdict = FittsKinematicDetector::default()
+            .evaluate(&[seg])
+            .expect("verdict must be produced");
+
+        assert_eq!(verdict.human_confidence, 1.0);
+        assert!(verdict.flags.is_empty());
+    }
+
+    #[test]
+    fn does_not_false_positive_on_wayland_on_the_fly_clicks() {
+        let mut buckets = Vec::new();
+        // На 60Hz Wayland (шаг 16мс) клики «на лету» дают hover 12..15мс при полностью живой траектории
+        for i in 0..10 {
+            buckets.push(bucket(
+                1000 + (i as i64) * 10,
+                KinematicFeatures {
+                    trajectory_count: 4,
+                    mean_throughput_bps: 4.5 + (i % 4) as f64 * 0.7,
+                    throughput_variance: 1.4 + (i % 3) as f64 * 0.3,
+                    mean_velocity_asymmetry: 0.30 + (i % 4) as f64 * 0.02,
+                    mean_straightness_ratio: 1.06 + (i % 3) as f64 * 0.02,
+                    mean_pre_click_hover_ms: 12.0 + (i % 4) as f64,
+                    approach_angle_alignment: 0.65 + (i % 3) as f64 * 0.04,
                 },
             ));
         }

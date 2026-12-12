@@ -155,20 +155,25 @@ impl AnalyticsEngine {
                 }
             }
 
-            match (prev_active_context, seg.context.as_ref()) {
-                (Some(prev), Some(curr)) if is_context_switch(prev, curr) => {
-                    context_switches += 1;
-                    if !current_streak.is_zero() {
-                        focus_streaks_ms.push(duration_to_ms(current_streak));
+            // Дебаунс транзитных 1-секундных переключений фокуса (Alt+Tab / системные попапы)
+            if dur < Duration::from_secs(2) {
+                current_streak += dur;
+            } else {
+                match (prev_active_context, seg.context.as_ref()) {
+                    (Some(prev), Some(curr)) if is_context_switch(prev, curr) => {
+                        context_switches += 1;
+                        if !current_streak.is_zero() {
+                            focus_streaks_ms.push(duration_to_ms(current_streak));
+                        }
+                        current_streak = dur;
                     }
-                    current_streak = dur;
+                    _ => {
+                        current_streak += dur;
+                    }
                 }
-                _ => {
-                    current_streak += dur;
-                }
-            }
 
-            prev_active_context = seg.context.as_ref();
+                prev_active_context = seg.context.as_ref();
+            }
         }
 
         if !current_streak.is_zero() {

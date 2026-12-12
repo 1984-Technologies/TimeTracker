@@ -607,7 +607,7 @@ export function AnalyticsCharts({ report }: AnalyticsChartsProps) {
                         />
                         <KinematicHistogramCard
                             title="Pre-click hover pause"
-                            subtitle="Human norm: ≥ 15 ms"
+                            subtitle="Human norm: ≥ 5 ms"
                             bins={report.kinematic_distributions.hover_ms_bins}
                         />
                     </div>
