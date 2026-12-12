@@ -368,6 +368,8 @@ mod tests {
             window_title: Some("timeline.rs — timetracker — Visual Studio Code".to_owned()),
             browser_domain: None,
             browser_title: None,
+            browser_window_id: None,
+            browser_tab_id: None,
         };
         assert_eq!(
             RuleBasedClassifier.classify(&ctx_vscode),
@@ -381,6 +383,8 @@ mod tests {
             window_title: Some("TimeTracker [~/RustRoverProjects/TimeTracker] – mod.rs".to_owned()),
             browser_domain: None,
             browser_title: None,
+            browser_window_id: None,
+            browser_tab_id: None,
         };
         assert_eq!(
             RuleBasedClassifier.classify(&ctx_rustrover),
@@ -394,6 +398,8 @@ mod tests {
             window_title: None,
             browser_domain: Some("github.com".to_owned()),
             browser_title: Some("Pull requests · 1984-technologies/timetracker".to_owned()),
+            browser_window_id: None,
+            browser_tab_id: None,
         };
         assert_eq!(
             RuleBasedClassifier.classify(&ctx_browser_domain),
@@ -407,6 +413,8 @@ mod tests {
             window_title: Some("std::time::Duration - Rust — Mozilla Firefox".to_owned()),
             browser_domain: None,
             browser_title: None,
+            browser_window_id: None,
+            browser_tab_id: None,
         };
         assert_eq!(
             RuleBasedClassifier.classify(&ctx_firefox_docs),
@@ -421,6 +429,8 @@ mod tests {
             window_title: Some("magus : zsh — Konsole".to_owned()),
             browser_domain: None,
             browser_title: None,
+            browser_window_id: None,
+            browser_tab_id: None,
         };
         assert_eq!(
             RuleBasedClassifier.classify(&ctx_konsole),
@@ -432,6 +442,8 @@ mod tests {
             window_title: Some("Commit: timeline.rs".to_owned()),
             browser_domain: None,
             browser_title: None,
+            browser_window_id: None,
+            browser_tab_id: None,
         };
         assert_eq!(
             RuleBasedClassifier.classify(&ctx_commit),

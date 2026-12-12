@@ -275,6 +275,11 @@ fn is_context_switch(prev: &WorkContext, curr: &WorkContext) -> bool {
     if prev.app_id != curr.app_id {
         return true;
     }
+    if let (Some(prev_tab), Some(curr_tab)) = (prev.browser_tab_id, curr.browser_tab_id) {
+        if prev.browser_window_id != curr.browser_window_id || prev_tab != curr_tab {
+            return true;
+        }
+    }
     match (&prev.browser_domain, &curr.browser_domain) {
         (Some(a), Some(b)) => a != b,
         _ => false,
@@ -412,5 +417,62 @@ mod tests {
             },
         ];
         assert_eq!(aggregate_confidence(&mixed), Some(0.0));
+    }
+
+    #[tokio::test]
+    async fn counts_browser_tab_switches_without_titles_as_context_switches() {
+        let dev = DeviceId(Uuid::nil());
+        let events = vec![
+            TelemetryEvent {
+                device_id: dev,
+                occurred_at: ts(0),
+                kind: TelemetryKind::WindowFocus {
+                    app_id: "org.mozilla.firefox".to_owned(),
+                    title: Some("Mozilla Firefox".to_owned()),
+                },
+            },
+            TelemetryEvent {
+                device_id: dev,
+                occurred_at: ts(1),
+                kind: TelemetryKind::BrowserTab {
+                    source_id: "prof/sess".to_owned(),
+                    window_id: 1,
+                    tab_id: 10,
+                    title: None,
+                    domain: None,
+                },
+            },
+            TelemetryEvent {
+                device_id: dev,
+                occurred_at: ts(20),
+                kind: TelemetryKind::BrowserTab {
+                    source_id: "prof/sess".to_owned(),
+                    window_id: 1,
+                    tab_id: 11,
+                    title: None,
+                    domain: None,
+                },
+            },
+            TelemetryEvent {
+                device_id: dev,
+                occurred_at: ts(45),
+                kind: TelemetryKind::BrowserTab {
+                    source_id: "prof/sess".to_owned(),
+                    window_id: 1,
+                    tab_id: 12,
+                    title: None,
+                    domain: None,
+                },
+            },
+        ];
+
+        let engine = AnalyticsEngine::with_defaults(Arc::new(StaticSource(events)));
+        let report = engine
+            .analyze_user(UserId(Uuid::new_v4()), ts(0), ts(60))
+            .await
+            .unwrap();
+
+        // 2 переключения вкладок внутри Firefox: 10 -> 11 и 11 -> 12
+        assert_eq!(report.context_switches, 2);
     }
 }

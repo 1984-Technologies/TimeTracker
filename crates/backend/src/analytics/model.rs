@@ -73,6 +73,10 @@ pub struct WorkContext {
     pub window_title: Option<String>,
     pub browser_domain: Option<String>,
     pub browser_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_window_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_tab_id: Option<i64>,
 }
 
 /// Категория активности.

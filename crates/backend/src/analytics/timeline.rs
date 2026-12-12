@@ -17,6 +17,8 @@ struct TrackerState {
     window_title: Option<String>,
     browser_domain: Option<String>,
     browser_title: Option<String>,
+    browser_window_id: Option<i64>,
+    browser_tab_id: Option<i64>,
     browser_focused: bool,
 }
 
@@ -39,14 +41,29 @@ impl TrackerState {
                 self.window_app_id = Some(app_id.clone());
                 self.window_title = title.clone();
             }
-            TelemetryKind::BrowserTab { title, domain, .. } => {
+            TelemetryKind::BrowserTab {
+                window_id,
+                tab_id,
+                title,
+                domain,
+                ..
+            } => {
                 self.session_active = true;
                 self.browser_focused = true;
-                if title.is_some() {
+                let tab_changed = self.browser_window_id != Some(*window_id)
+                    || self.browser_tab_id != Some(*tab_id);
+                self.browser_window_id = Some(*window_id);
+                self.browser_tab_id = Some(*tab_id);
+                if tab_changed {
                     self.browser_title = title.clone();
-                }
-                if domain.is_some() {
                     self.browser_domain = domain.clone();
+                } else {
+                    if title.is_some() {
+                        self.browser_title = title.clone();
+                    }
+                    if domain.is_some() {
+                        self.browser_domain = domain.clone();
+                    }
                 }
             }
             TelemetryKind::BrowserFocus { focused, .. } => {
@@ -80,6 +97,16 @@ impl TrackerState {
             },
             browser_title: if attach_browser {
                 self.browser_title.clone()
+            } else {
+                None
+            },
+            browser_window_id: if attach_browser {
+                self.browser_window_id
+            } else {
+                None
+            },
+            browser_tab_id: if attach_browser {
+                self.browser_tab_id
             } else {
                 None
             },
