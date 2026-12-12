@@ -172,15 +172,19 @@ impl AuthenticityDetector for FittsKinematicDetector {
                 });
             }
 
-            // 6. Сверхчеловеческая пропускная способность по Фиттсу (> 7.5 бит/с)
-            if mean_tp > 7.5 {
+            // 6. Сверхчеловеческая пропускная способность: либо явный телепорт (> 25 бит/с),
+            // либо быстрые перелёты (> 8 бит/с) в сочетании с синтетической прямотой или симметричным Безье
+            let is_superhuman_tp = mean_tp > 25.0
+                || (mean_tp > 8.0
+                    && (mean_straightness < 1.03 || (0.45..=0.55).contains(&mean_asymmetry)));
+            if is_superhuman_tp {
                 window_anomalous = true;
                 raw_flags.push(AnomalyFlag {
                     start: win_start,
                     end: win_end,
                     code: "superhuman_throughput".to_owned(),
                     description: format!(
-                        "Аномально высокая пропускная способность по Фиттсу (mean_TP={mean_tp:.2} бит/с)"
+                        "Синтетически высокая пропускная способность (mean_TP={mean_tp:.2} бит/с, L/A={mean_straightness:.3})"
                     ),
                 });
             }
@@ -424,5 +428,42 @@ mod tests {
                 .iter()
                 .any(|f| f.code == "superhuman_throughput")
         );
+    }
+
+    #[test]
+    fn does_not_false_positive_on_fast_human_mouse_sweeps() {
+        let mut buckets = Vec::new();
+        // Быстрые перелёты курсора реального разработчика (11..14 бит/с), но с естественной дугой,
+        // ранним пиком скорости, нормальной паузой перед кликом и разбросом кликов.
+        for i in 0..10 {
+            buckets.push(bucket(
+                1000 + (i as i64) * 10,
+                KinematicFeatures {
+                    trajectory_count: 4,
+                    mean_throughput_bps: 11.0 + (i % 4) as f64 * 0.8,
+                    throughput_variance: 2.1 + (i % 3) as f64 * 0.5,
+                    mean_velocity_asymmetry: 0.29 + (i % 4) as f64 * 0.02,
+                    mean_straightness_ratio: 1.07 + (i % 3) as f64 * 0.03,
+                    mean_pre_click_hover_ms: 65.0 + (i % 4) as f64 * 15.0,
+                    approach_angle_alignment: 0.68 + (i % 3) as f64 * 0.04,
+                },
+            ));
+        }
+
+        let seg = ActivitySegment {
+            start: ts(1000),
+            end: ts(1100),
+            is_idle: false,
+            context: None,
+            category: ActivityCategory::DeepWork { project: None },
+            buckets,
+        };
+
+        let verdict = FittsKinematicDetector::default()
+            .evaluate(&[seg])
+            .expect("verdict must be produced");
+
+        assert_eq!(verdict.human_confidence, 1.0);
+        assert!(verdict.flags.is_empty());
     }
 }

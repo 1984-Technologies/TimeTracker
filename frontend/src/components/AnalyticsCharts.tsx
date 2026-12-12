@@ -471,7 +471,7 @@ export function AnalyticsCharts({ report }: AnalyticsChartsProps) {
                         />
                         <KinematicHistogramCard
                             title="Fitts' throughput (bps)"
-                            subtitle="Human norm: 1.5–7.5 bps"
+                            subtitle="Human norm: 1.5–18.0 bps"
                             bins={report.kinematic_distributions.throughput_bins}
                         />
                         <KinematicHistogramCard

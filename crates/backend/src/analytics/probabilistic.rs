@@ -226,16 +226,6 @@ pub fn compute_confidence_timeline(
         return Vec::new();
     }
 
-    let total_secs = (range_end - range_start).whole_seconds();
-    let step_secs = if total_secs <= 3_600 {
-        60
-    } else if total_secs <= 21_600 {
-        300
-    } else {
-        900
-    };
-    let step = Duration::seconds(step_secs);
-
     let active_buckets: Vec<&InputBucket> = segments
         .iter()
         .filter(|seg| !seg.is_idle)
@@ -246,11 +236,37 @@ pub fn compute_confidence_timeline(
         return Vec::new();
     }
 
+    let first_ts = active_buckets
+        .iter()
+        .map(|b| b.occurred_at)
+        .min()
+        .unwrap_or(range_start);
+    let last_ts = active_buckets
+        .iter()
+        .map(|b| b.occurred_at)
+        .max()
+        .unwrap_or(range_end);
+
+    let span_secs = (last_ts - first_ts).whole_seconds().max(0);
+    let step_secs = if span_secs <= 3_600 {
+        60
+    } else if span_secs <= 21_600 {
+        300
+    } else {
+        900
+    };
+    let step = Duration::seconds(step_secs);
+
+    let aligned_unix = first_ts.unix_timestamp().div_euclid(step_secs) * step_secs;
+    let aligned_start = OffsetDateTime::from_unix_timestamp(aligned_unix)
+        .unwrap_or(range_start)
+        .max(range_start);
+
     let all_flags: Vec<&AnomalyFlag> = verdicts.iter().flat_map(|v| v.flags.iter()).collect();
     let mut timeline = Vec::new();
-    let mut win_start = range_start;
+    let mut win_start = aligned_start;
 
-    while win_start < range_end {
+    while win_start < range_end && win_start <= last_ts {
         let win_end = (win_start + step).min(range_end);
         let is_last = win_end == range_end;
 
@@ -490,11 +506,11 @@ pub fn compute_kinematic_distributions(
 
         let t_idx = if k.mean_throughput_bps < 1.5 {
             0
-        } else if k.mean_throughput_bps < 3.5 {
+        } else if k.mean_throughput_bps < 5.0 {
             1
-        } else if k.mean_throughput_bps < 5.5 {
+        } else if k.mean_throughput_bps < 10.0 {
             2
-        } else if k.mean_throughput_bps <= 7.5 {
+        } else if k.mean_throughput_bps <= 18.0 {
             3
         } else {
             4
@@ -537,10 +553,10 @@ pub fn compute_kinematic_distributions(
         ],
         throughput_bins: vec![
             bin("< 1.5", tp[0], false),
-            bin("1.5–3.5", tp[1], true),
-            bin("3.5–5.5", tp[2], true),
-            bin("5.5–7.5", tp[3], true),
-            bin("> 7.5", tp[4], false),
+            bin("1.5–5.0", tp[1], true),
+            bin("5.0–10.0", tp[2], true),
+            bin("10.0–18.0", tp[3], true),
+            bin("> 18.0", tp[4], false),
         ],
         straightness_bins: vec![
             bin("< 1.02", straight[0], false),
@@ -784,5 +800,35 @@ mod tests {
         assert!(!kin_dist.asymmetry_bins[3].is_human_zone);
         assert_eq!(kin_dist.hover_ms_bins[0].count, 1);
         assert_eq!(kin_dist.hover_ms_bins[2].count, 1);
+    }
+
+    #[test]
+    fn uses_minute_windows_for_short_activity_inside_24h_range() {
+        // Имитация 10-минутной сессии внутри 24-часового окна фильтра UI
+        let range_start = ts(1_700_000_000);
+        let range_end = range_start + time::Duration::hours(24);
+        let session_start = range_end - time::Duration::minutes(10);
+
+        let buckets: Vec<InputBucket> = (0..10)
+            .map(|i| InputBucket {
+                occurred_at: session_start + time::Duration::minutes(i) + time::Duration::seconds(10),
+                duration: Duration::from_secs(10),
+                keypress_count: 20,
+                mouse_click_count: 1,
+                mouse_move_count: 15,
+                kinematics: None,
+            })
+            .collect();
+
+        let segments = vec![seg(
+            session_start.unix_timestamp(),
+            range_end.unix_timestamp(),
+            ActivityCategory::DeepWork { project: None },
+            buckets,
+        )];
+
+        let timeline = compute_confidence_timeline(&segments, &[], range_start, range_end);
+        assert_eq!(timeline.len(), 10);
+        assert!(timeline.iter().all(|pt| (pt.end - pt.start) <= time::Duration::seconds(60)));
     }
 }

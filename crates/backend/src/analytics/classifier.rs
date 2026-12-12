@@ -311,7 +311,19 @@ fn extract_project_from_title(title: &str) -> Option<String> {
         "chromium",
         "github",
         "gitlab",
+        "konsole",
+        "alacritty",
+        "kitty",
+        "wezterm",
+        "terminal",
+        "gnome-terminal",
+        "ghostty",
+        "iterm",
+        "iterm2",
+        "obsidian",
     ];
+
+    const IGNORED_SHELLS: &[&str] = &["zsh", "bash", "fish", "sh", "pwsh"];
 
     for part in parts.iter().rev() {
         // Убираем суффикс пути в скобках у JetBrains IDE: "TimeTracker [~/...]" -> "TimeTracker"
@@ -322,6 +334,17 @@ fn extract_project_from_title(title: &str) -> Option<String> {
 
         let lower = cleaned.to_ascii_lowercase();
         if IGNORED_SUFFIXES.iter().any(|&ignored| lower == ignored) {
+            continue;
+        }
+        if IGNORED_SHELLS.iter().any(|&shell| lower == shell) {
+            continue;
+        }
+        if lower.starts_with("commit:")
+            || lower.ends_with(": zsh")
+            || lower.ends_with(": bash")
+            || lower.ends_with(": fish")
+            || lower.ends_with(": sh")
+        {
             continue;
         }
         // Пропускаем имена отдельных файлов с расширением (например, "main.rs", "AnalyticsOverview.tsx")
@@ -387,6 +410,31 @@ mod tests {
         };
         assert_eq!(
             RuleBasedClassifier.classify(&ctx_firefox_docs),
+            ActivityCategory::DeepWork { project: None }
+        );
+    }
+
+    #[test]
+    fn ignores_terminal_and_commit_dialog_titles_as_projects() {
+        let ctx_konsole = WorkContext {
+            app_id: "org.kde.konsole".to_owned(),
+            window_title: Some("magus : zsh — Konsole".to_owned()),
+            browser_domain: None,
+            browser_title: None,
+        };
+        assert_eq!(
+            RuleBasedClassifier.classify(&ctx_konsole),
+            ActivityCategory::DeepWork { project: None }
+        );
+
+        let ctx_commit = WorkContext {
+            app_id: "jetbrains-rustrover".to_owned(),
+            window_title: Some("Commit: timeline.rs".to_owned()),
+            browser_domain: None,
+            browser_title: None,
+        };
+        assert_eq!(
+            RuleBasedClassifier.classify(&ctx_commit),
             ActivityCategory::DeepWork { project: None }
         );
     }
