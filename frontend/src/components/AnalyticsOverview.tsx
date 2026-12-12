@@ -36,7 +36,15 @@ function formatDetailedDuration(ms: number): string {
     return minutes === 0 ? `${hours}h` : `${hours}h ${minutes}m`;
 }
 
-function confidencePresentation(confidence: number) {
+function confidencePresentation(confidence: number | null) {
+    if (confidence === null) {
+        return {
+            pct: null,
+            label: "Need ≥1 min of input",
+            badgeClass: "border-slate-200 bg-slate-50 text-slate-600",
+            Icon: Clock,
+        };
+    }
     const pct = Math.round(Math.max(0, Math.min(1, confidence)) * 100);
     if (pct >= 80) {
         return {
@@ -129,7 +137,11 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
                     className={`inline-flex w-fit items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold ${confidence.badgeClass}`}
                 >
                     <ConfidenceIcon className="size-4 shrink-0" aria-hidden="true" />
-                    <span>{confidence.pct}% human confidence</span>
+                    <span>
+                        {confidence.pct !== null
+                            ? `${confidence.pct}% human confidence`
+                            : "Insufficient data"}
+                    </span>
                     <span className="opacity-70">· {confidence.label}</span>
                 </div>
             </div>

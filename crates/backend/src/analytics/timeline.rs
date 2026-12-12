@@ -145,7 +145,19 @@ pub fn build_timeline(
                     || bucket.kinematics.is_some();
 
                 if is_non_empty {
-                    if !state.session_active {
+                    if state.is_idle {
+                        flush_segment(
+                            &mut segments,
+                            cursor,
+                            event.occurred_at,
+                            &state,
+                            &mut pending_buckets,
+                            classifier,
+                        );
+                        cursor = event.occurred_at;
+                        state.is_idle = false;
+                        state.session_active = true;
+                    } else if !state.session_active {
                         // Если до прихода ввода сессия считалась неактивной, открываем ее с момента ввода
                         cursor = event.occurred_at;
                         state.session_active = true;
@@ -188,8 +200,11 @@ fn flush_segment(
     pending_buckets: &mut Vec<InputBucket>,
     classifier: &dyn ActivityClassifier,
 ) {
-    if end <= start || !state.session_active {
+    if !state.session_active {
         pending_buckets.clear();
+        return;
+    }
+    if end <= start {
         return;
     }
 
@@ -372,5 +387,56 @@ mod tests {
                 .browser_domain
                 .is_none()
         );
+    }
+
+    #[test]
+    fn wakes_from_idle_on_non_empty_input_and_preserves_buckets_on_same_timestamp() {
+        let events = vec![
+            ev(
+                100,
+                TelemetryKind::WindowFocus {
+                    app_id: "code".to_owned(),
+                    title: Some("main.rs".to_owned()),
+                },
+            ),
+            ev(110, TelemetryKind::IdleState { is_idle: true }),
+            // Непустой бакет ввода выводит состояние из idle
+            ev(
+                130,
+                TelemetryKind::InputSummary(InputBucket {
+                    occurred_at: ts(130),
+                    duration: Duration::from_secs(10),
+                    keypress_count: 15,
+                    mouse_click_count: 1,
+                    mouse_move_count: 20,
+                    kinematics: None,
+                }),
+            ),
+            // Событие с тем же timestamp (130с) не должно потерять накопленный бакет при flush_segment
+            ev(
+                130,
+                TelemetryKind::WindowFocus {
+                    app_id: "code".to_owned(),
+                    title: Some("lib.rs".to_owned()),
+                },
+            ),
+        ];
+
+        let segments = build_timeline(events, ts(100), ts(150), &StubClassifier);
+
+        assert_eq!(segments.len(), 3);
+        assert!(!segments[0].is_idle);
+        assert_eq!(segments[0].start, ts(100));
+        assert_eq!(segments[0].end, ts(110));
+
+        assert!(segments[1].is_idle);
+        assert_eq!(segments[1].start, ts(110));
+        assert_eq!(segments[1].end, ts(130));
+
+        assert!(!segments[2].is_idle);
+        assert_eq!(segments[2].start, ts(130));
+        assert_eq!(segments[2].end, ts(150));
+        assert_eq!(segments[2].buckets.len(), 1);
+        assert_eq!(segments[2].buckets[0].keypress_count, 15);
     }
 }

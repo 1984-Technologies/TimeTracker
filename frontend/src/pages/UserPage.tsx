@@ -175,32 +175,24 @@ export function UserPage() {
               className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/10"
             />
           </label>
-          <button
-            type="submit"
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-ink px-4 py-2.5 text-sm font-medium text-white transition hover:bg-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-          >
-            <CalendarRange className="size-4" aria-hidden="true" />
-            Apply
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={jumpToNow}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            >
+              <Clock className="size-4 text-slate-500" aria-hidden="true" />
+              Now
+            </button>
+            <button
+              type="submit"
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-ink px-4 py-2.5 text-sm font-medium text-white transition hover:bg-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            >
+              <CalendarRange className="size-4" aria-hidden="true" />
+              Apply
+            </button>
+          </div>
         </form>
-      </div>
-
-      <div className="flex items-center gap-2">
-        <button
-            type="button"
-            onClick={jumpToNow}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-        >
-          <Clock className="size-4 text-slate-500" aria-hidden="true" />
-          Now
-        </button>
-        <button
-            type="submit"
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-ink px-4 py-2.5 text-sm font-medium text-white transition hover:bg-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-        >
-          <CalendarRange className="size-4" aria-hidden="true" />
-          Apply
-        </button>
       </div>
 
       {actions.isPending ? (

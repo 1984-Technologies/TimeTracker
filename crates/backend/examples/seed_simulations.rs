@@ -53,8 +53,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
 
+    // 5. Анти-таймтрекер с малыми шумами траекторий и джиттером интервалов
+    seed_scenario(
+        &pool,
+        &event_repo,
+        "sim-5-noisy-bot",
+        build_noisy_bot_events(now),
+    )
+    .await?;
+
     println!(
-        "Готово! Откройте http://127.0.0.1:5173/ (Team activity) и проверьте пользователей sim-1..sim-4."
+        "Готово! Откройте http://127.0.0.1:5173/ (Team activity) и проверьте пользователей sim-1..sim-5."
     );
     Ok(())
 }
@@ -312,6 +321,49 @@ fn build_mixed_shift_events(now: OffsetDateTime) -> Vec<Event> {
             }),
         ));
         t += Duration::seconds(15);
+    }
+
+    events
+}
+
+/// Сценарий 5: Анти-таймтрекер с малыми шумами (джиттер интервалов, слегка сбитая асимметрия и ненулевая дисперсия TP).
+fn build_noisy_bot_events(now: OffsetDateTime) -> Vec<Event> {
+    let start = now - Duration::minutes(20);
+    let mut events = vec![
+        make_event(start, EventKind::CollectorStarted),
+        make_event(
+            start + Duration::seconds(1),
+            EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                app_id: "code".into(),
+                title: Some("worker.rs — TimeTracker — Visual Studio Code".into()),
+            }),
+        ),
+    ];
+
+    let mut t = start + Duration::seconds(10);
+    let mut step = 0u32;
+    while t < now - Duration::seconds(15) {
+        step += 1;
+        let is_click = step % 5 == 0;
+        events.push(make_event(
+            t,
+            EventKind::Observation(ObservationKind::MouseKeyboardActivitySummary {
+                keypress_count: 0,
+                mouse_click_count: u64::from(is_click),
+                mouse_move_count: u64::from(30 + (step * 7) % 15),
+                window_duration_ms: 10_000,
+                kinematics: Some(KinematicSummary {
+                    trajectory_count: 4,
+                    mean_throughput_mbps: 7800 + (step % 4) * 450,
+                    throughput_variance_mbps2: 280 + (step % 3) * 90,
+                    mean_velocity_asymmetry_bps: 4750 + (step % 5) * 120,
+                    mean_straightness_ratio_bps: 10070 + (step % 3) * 35,
+                    mean_pre_click_hover_ms: if is_click { 4 + (step % 6) } else { 0 },
+                    approach_angle_alignment_bps: 200 + (step % 3) * 35,
+                }),
+            }),
+        ));
+        t += Duration::seconds(i64::from(10 + (step % 4)));
     }
 
     events

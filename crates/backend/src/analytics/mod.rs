@@ -63,7 +63,7 @@ impl AnalyticsEngine {
                 median_focus_streak_ms: 0,
                 longest_deep_work_streak_ms: 0,
                 projects: Vec::new(),
-                overall_human_confidence: 1.0,
+                overall_human_confidence: None,
                 verdicts: Vec::new(),
             });
         }
@@ -236,21 +236,16 @@ fn compute_median(values: &mut [u64]) -> u64 {
     }
 }
 
-fn aggregate_confidence(verdicts: &[DetectorVerdict]) -> f64 {
+fn aggregate_confidence(verdicts: &[DetectorVerdict]) -> Option<f64> {
     if verdicts.is_empty() {
-        return 1.0;
+        return None;
     }
-    let min_score = verdicts
+    let product = verdicts
         .iter()
         .map(|v| v.human_confidence.clamp(0.0, 1.0))
-        .fold(1.0, f64::min);
-    let mean_score = verdicts
-        .iter()
-        .map(|v| v.human_confidence.clamp(0.0, 1.0))
-        .sum::<f64>()
-        / (verdicts.len() as f64);
-
-    0.7 * min_score + 0.3 * mean_score
+        .product::<f64>()
+        .clamp(0.0, 1.0);
+    Some(product)
 }
 
 fn is_context_switch(prev: &WorkContext, curr: &WorkContext) -> bool {
@@ -375,5 +370,24 @@ mod tests {
         // Только 1 реальное переключение: Telegram -> RustRover
         assert_eq!(report.context_switches, 1);
         assert_eq!(report.median_focus_streak_ms, 30_000);
+    }
+
+    #[test]
+    fn aggregate_confidence_is_none_when_empty_and_zero_when_any_detector_fails() {
+        assert_eq!(aggregate_confidence(&[]), None);
+
+        let mixed = vec![
+            DetectorVerdict {
+                detector: "cadence".to_owned(),
+                human_confidence: 1.0,
+                flags: Vec::new(),
+            },
+            DetectorVerdict {
+                detector: "kinematics".to_owned(),
+                human_confidence: 0.0,
+                flags: Vec::new(),
+            },
+        ];
+        assert_eq!(aggregate_confidence(&mixed), Some(0.0));
     }
 }

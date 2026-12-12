@@ -70,6 +70,6 @@ export interface AnalyticsReport {
     median_focus_streak_ms: number;
     longest_deep_work_streak_ms: number;
     projects: ProjectBreakdown[];
-    overall_human_confidence: number;
+    overall_human_confidence: number | null;
     verdicts: DetectorVerdict[];
 }

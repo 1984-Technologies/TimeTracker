@@ -141,7 +141,7 @@ pub struct AnalyticsReport {
     pub median_focus_streak_ms: u64,
     pub longest_deep_work_streak_ms: u64,
     pub projects: Vec<ProjectBreakdown>,
-    pub overall_human_confidence: f64,
+    pub overall_human_confidence: Option<f64>,
     pub verdicts: Vec<DetectorVerdict>,
 }
 

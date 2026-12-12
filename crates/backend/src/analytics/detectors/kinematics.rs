@@ -1,7 +1,5 @@
 use std::collections::HashSet;
 
-use time::OffsetDateTime;
-
 use crate::analytics::{
     model::{ActivitySegment, AnomalyFlag, DetectorVerdict, InputBucket, KinematicFeatures},
     ports::AuthenticityDetector,
@@ -55,11 +53,47 @@ impl AuthenticityDetector for FittsKinematicDetector {
                 .sum::<f64>()
                 / n;
 
-            let mean_tp_var = window
+            let mean_tp = window
                 .iter()
-                .map(|(_, k)| k.throughput_variance)
+                .map(|(_, k)| k.mean_throughput_bps)
                 .sum::<f64>()
                 / n;
+            let cross_var_tp = window
+                .iter()
+                .map(|(_, k)| {
+                    let d = k.mean_throughput_bps - mean_tp;
+                    d * d
+                })
+                .sum::<f64>()
+                / n;
+
+            let multi_traj_vars: Vec<f64> = window
+                .iter()
+                .filter(|(_, k)| k.trajectory_count >= 2)
+                .map(|(_, k)| k.throughput_variance)
+                .collect();
+            let within_var_tp = if multi_traj_vars.len() >= 3 {
+                Some(multi_traj_vars.iter().sum::<f64>() / (multi_traj_vars.len() as f64))
+            } else {
+                None
+            };
+
+            let mean_straightness = window
+                .iter()
+                .map(|(_, k)| k.mean_straightness_ratio)
+                .sum::<f64>()
+                / n;
+
+            let click_hovers: Vec<f64> = window
+                .iter()
+                .filter(|(b, _)| b.mouse_click_count > 0)
+                .map(|(_, k)| k.mean_pre_click_hover_ms)
+                .collect();
+            let mean_hover_ms = if click_hovers.len() >= 3 {
+                Some(click_hovers.iter().sum::<f64>() / (click_hovers.len() as f64))
+            } else {
+                None
+            };
 
             let mean_alignment = window
                 .iter()
@@ -70,7 +104,7 @@ impl AuthenticityDetector for FittsKinematicDetector {
             let mut window_anomalous = false;
 
             // 1. Симметричный профиль скорости (MacKenzie / Yu): кривые Безье дают t_peak/MT ≈ 0.50
-            if (0.46..=0.54).contains(&mean_asymmetry) {
+            if (0.45..=0.55).contains(&mean_asymmetry) {
                 window_anomalous = true;
                 raw_flags.push(AnomalyFlag {
                     start: win_start,
@@ -82,21 +116,51 @@ impl AuthenticityDetector for FittsKinematicDetector {
                 });
             }
 
-            // 2. Нулевая дисперсия пропускной способности (Yu / MacKenzie): признак зацикленного реплея
-            if mean_tp_var < 0.02 {
+            // 2. Нулевая дисперсия пропускной способности (межбакетная и внутрибакетная при trajectory_count >= 2)
+            let is_low_tp_variance = cross_var_tp < 0.03
+                || within_var_tp.is_some_and(|w_var| w_var < 0.04 && cross_var_tp < 0.20);
+            if is_low_tp_variance {
                 window_anomalous = true;
                 raw_flags.push(AnomalyFlag {
                     start: win_start,
                     end: win_end,
                     code: "replay_zero_tp_variance".to_owned(),
                     description: format!(
-                        "Нулевая вариативность пропускной способности (var_TP={mean_tp_var:.4}): признак зацикленного реплея"
+                        "Низкая вариативность пропускной способности (cross_var_TP={cross_var_tp:.4}): признак зацикленного реплея"
                     ),
                 });
             }
 
-            // 3. Несогласованный разброс кликов (Grossman & Balakrishnan)
-            if mean_alignment < 0.25 {
+            // 3. Неестественно прямые траектории (L / A < 1.02)
+            if mean_straightness < 1.02 {
+                window_anomalous = true;
+                raw_flags.push(AnomalyFlag {
+                    start: win_start,
+                    end: win_end,
+                    code: "unnaturally_straight_trajectories".to_owned(),
+                    description: format!(
+                        "Неестественно прямые траектории (L/A={mean_straightness:.3}): отсутствует физиологическая дуга"
+                    ),
+                });
+            }
+
+            // 4. Отсутствие паузы зрительной доводки перед кликами (< 15 мс)
+            if let Some(hover_ms) = mean_hover_ms
+                && hover_ms < 15.0
+            {
+                window_anomalous = true;
+                raw_flags.push(AnomalyFlag {
+                    start: win_start,
+                    end: win_end,
+                    code: "robotic_pre_click_hover".to_owned(),
+                    description: format!(
+                        "Синтетический клик без фазы прицеливания (mean_hover={hover_ms:.1}мс)"
+                    ),
+                });
+            }
+
+            // 5. Несогласованный разброс кликов (Grossman & Balakrishnan)
+            if mean_alignment < 0.30 {
                 window_anomalous = true;
                 raw_flags.push(AnomalyFlag {
                     start: win_start,
@@ -104,6 +168,19 @@ impl AuthenticityDetector for FittsKinematicDetector {
                     code: "unaligned_click_scatter".to_owned(),
                     description: format!(
                         "Разброс кликов не коррелирует с вектором подхода курсора (alignment={mean_alignment:.2})"
+                    ),
+                });
+            }
+
+            // 6. Сверхчеловеческая пропускная способность по Фиттсу (> 7.5 бит/с)
+            if mean_tp > 7.5 {
+                window_anomalous = true;
+                raw_flags.push(AnomalyFlag {
+                    start: win_start,
+                    end: win_end,
+                    code: "superhuman_throughput".to_owned(),
+                    description: format!(
+                        "Аномально высокая пропускная способность по Фиттсу (mean_TP={mean_tp:.2} бит/с)"
                     ),
                 });
             }
@@ -124,10 +201,14 @@ impl AuthenticityDetector for FittsKinematicDetector {
             let infected_ratio =
                 (infected_indices.len() as f64 / samples.len() as f64).clamp(0.0, 1.0);
 
-            // Базовый штраф за доказанную синтетику + штраф за число нарушенных законов + доля смены
-            let severity_penalty =
-                0.35 + 0.15 * (distinct_codes.len() as f64) + 0.45 * infected_ratio;
-            (1.0 - severity_penalty).clamp(0.0, 1.0)
+            if distinct_codes.len() >= 2 && infected_ratio >= 0.5 {
+                0.0
+            } else {
+                // Базовый штраф за доказанную синтетику + штраф за число нарушенных законов + доля смены
+                let severity_penalty =
+                    0.45 + 0.20 * (distinct_codes.len() as f64) + 0.55 * infected_ratio;
+                (1.0 - severity_penalty).clamp(0.0, 1.0)
+            }
         };
 
         Some(DetectorVerdict {
@@ -170,6 +251,7 @@ fn merge_overlapping_flags(mut flags: Vec<AnomalyFlag>) -> Vec<AnomalyFlag> {
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+    use time::OffsetDateTime;
 
     use super::*;
     use crate::analytics::model::ActivityCategory;
@@ -252,5 +334,95 @@ mod tests {
         // Граница флага должна начинаться не с 1000с (где работал человек), а ближе к 1120с
         let first_flag_start = verdict.flags.iter().map(|f| f.start).min().unwrap();
         assert!(first_flag_start >= ts(1080));
+    }
+
+    #[test]
+    fn does_not_false_positive_on_single_trajectory_human_buckets() {
+        let mut buckets = Vec::new();
+        // 10 бакетов живого человека, где в каждом окне была ровно 1 траектория (внутрибакетная var_tp == 0.0),
+        // но разный throughput между бакетами.
+        let tps = [3.1, 4.4, 2.8, 4.9, 3.6, 5.1, 3.3, 4.2, 2.9, 4.7];
+        for (i, &tp) in tps.iter().enumerate() {
+            buckets.push(bucket(
+                1000 + (i as i64) * 10,
+                KinematicFeatures {
+                    trajectory_count: 1,
+                    mean_throughput_bps: tp,
+                    throughput_variance: 0.0,
+                    mean_velocity_asymmetry: 0.30 + (i % 4) as f64 * 0.02,
+                    mean_straightness_ratio: 1.08 + (i % 3) as f64 * 0.02,
+                    mean_pre_click_hover_ms: 75.0 + (i % 3) as f64 * 15.0,
+                    approach_angle_alignment: 0.72,
+                },
+            ));
+        }
+
+        let seg = ActivitySegment {
+            start: ts(1000),
+            end: ts(1100),
+            is_idle: false,
+            context: None,
+            category: ActivityCategory::DeepWork { project: None },
+            buckets,
+        };
+
+        let verdict = FittsKinematicDetector::default()
+            .evaluate(&[seg])
+            .expect("verdict must be produced");
+
+        assert_eq!(verdict.human_confidence, 1.0);
+        assert!(verdict.flags.is_empty());
+    }
+
+    #[test]
+    fn hits_zero_confidence_on_noisy_bezier_bot() {
+        let mut buckets = Vec::new();
+        for i in 0..10 {
+            buckets.push(bucket(
+                1000 + (i as i64) * 10,
+                KinematicFeatures {
+                    trajectory_count: 4,
+                    mean_throughput_bps: 7.8 + (i % 3) as f64 * 0.6,
+                    throughput_variance: 0.32,
+                    mean_velocity_asymmetry: 0.48 + (i % 3) as f64 * 0.02,
+                    mean_straightness_ratio: 1.008 + (i % 2) as f64 * 0.005,
+                    mean_pre_click_hover_ms: 4.0 + (i % 3) as f64 * 2.0,
+                    approach_angle_alignment: 0.22 + (i % 2) as f64 * 0.04,
+                },
+            ));
+        }
+
+        let seg = ActivitySegment {
+            start: ts(1000),
+            end: ts(1100),
+            is_idle: false,
+            context: None,
+            category: ActivityCategory::DeepWork { project: None },
+            buckets,
+        };
+
+        let verdict = FittsKinematicDetector::default()
+            .evaluate(&[seg])
+            .expect("verdict must be produced");
+
+        assert_eq!(verdict.human_confidence, 0.0);
+        assert!(
+            verdict
+                .flags
+                .iter()
+                .any(|f| f.code == "unnaturally_straight_trajectories")
+        );
+        assert!(
+            verdict
+                .flags
+                .iter()
+                .any(|f| f.code == "robotic_pre_click_hover")
+        );
+        assert!(
+            verdict
+                .flags
+                .iter()
+                .any(|f| f.code == "superhuman_throughput")
+        );
     }
 }

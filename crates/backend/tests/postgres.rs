@@ -441,7 +441,7 @@ async fn postgres_analytics_reconstructs_timeline_and_reads_input_summaries() {
     assert_eq!(report.active_work_ms, 80_000);
     assert_eq!(report.deep_work_ms, 80_000);
     assert_eq!(report.idle_time_ms, 40_000);
-    assert_eq!(report.overall_human_confidence, 1.0);
+    assert_eq!(report.overall_human_confidence, None);
 
     sqlx::query("DELETE FROM events WHERE user_id = $1")
         .bind(user.0)

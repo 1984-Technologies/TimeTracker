@@ -241,14 +241,12 @@ fn analyze_stroke(
 
     let approach_unit = (dx / amplitude, dy / amplitude);
 
-    // 1. Скорости по сегментам и общая длина пути L
-    let mut path_length = 0.0;
+    // 1. Скорости по сегментам и сглаженная длина пути L
     let mut seg_speeds = Vec::with_capacity(stroke.len() - 1);
     let mut seg_mid_rel = Vec::with_capacity(stroke.len() - 1);
 
     for pair in stroke.windows(2) {
         let seg_dist = hypot(pair[1].x - pair[0].x, pair[1].y - pair[0].y);
-        path_length += seg_dist;
 
         let dt = (pair[1].t - pair[0].t).as_seconds_f64().max(0.001);
         seg_speeds.push(seg_dist / dt);
@@ -258,39 +256,38 @@ fn analyze_stroke(
         seg_mid_rel.push((mid_t / total_sec).clamp(0.0, 1.0));
     }
 
-    // 2. Асимметрия профиля скорости (t_peak / MT) со сглаживанием 3-точечным окном
-    let mut smoothed_speeds = Vec::with_capacity(seg_speeds.len());
-    let mut best_speed = -1.0;
-
-    for i in 0..seg_speeds.len() {
-        let prev = if i > 0 {
-            seg_speeds[i - 1]
-        } else {
-            seg_speeds[i]
-        };
-        let next = if i + 1 < seg_speeds.len() {
-            seg_speeds[i + 1]
-        } else {
-            seg_speeds[i]
-        };
-        let smoothed = (prev + seg_speeds[i] + next) / 3.0;
-        smoothed_speeds.push(smoothed);
-        if smoothed > best_speed {
-            best_speed = smoothed;
+    // Сглаживаем координаты 3-точечным окном (с фиксацией концов), чтобы микро-джиттер ±2..5px
+    // на линейных/Безье-ботах не маскировал искусственную прямоту траектории.
+    let path_length = if stroke.len() >= 4 {
+        let mut smoothed_pts: Vec<(f64, f64)> = Vec::with_capacity(stroke.len());
+        smoothed_pts.push((first.x, first.y));
+        for win in stroke.windows(3) {
+            smoothed_pts.push((
+                (win[0].x + win[1].x + win[2].x) / 3.0,
+                (win[0].y + win[1].y + win[2].y) / 3.0,
+            ));
         }
-    }
+        smoothed_pts.push((last.x, last.y));
+        smoothed_pts
+            .windows(2)
+            .map(|p| hypot(p[1].0 - p[0].0, p[1].1 - p[0].1))
+            .sum::<f64>()
+    } else {
+        stroke
+            .windows(2)
+            .map(|p| hypot(p[1].x - p[0].x, p[1].y - p[0].y))
+            .sum::<f64>()
+    };
 
-    // Усредняем время по всем сегментам плато, разделяющим пиковую скорость
-    let mut peak_time_sum = 0.0;
-    let mut peak_count = 0usize;
-    for (i, &speed) in smoothed_speeds.iter().enumerate() {
-        if (speed - best_speed).abs() <= best_speed * 1e-6 {
-            peak_time_sum += seg_mid_rel[i];
-            peak_count += 1;
-        }
+    // 2. Асимметрия профиля скорости (взвешенный по скорости временной центроид)
+    let mut speed_sum = 0.0;
+    let mut weighted_time_sum = 0.0;
+    for (&speed, &mid_rel) in seg_speeds.iter().zip(seg_mid_rel.iter()) {
+        speed_sum += speed;
+        weighted_time_sum += speed * mid_rel;
     }
-    let velocity_asymmetry = if peak_count > 0 {
-        peak_time_sum / (peak_count as f64)
+    let velocity_asymmetry = if speed_sum > 1e-9 {
+        (weighted_time_sum / speed_sum).clamp(0.0, 1.0)
     } else {
         0.5
     };
@@ -554,6 +551,46 @@ mod tests {
             (4600..=5400).contains(&kin.mean_velocity_asymmetry_bps),
             "expected symmetric ~5000 bps profile, got {}",
             kin.mean_velocity_asymmetry_bps
+        );
+    }
+
+    #[test]
+    fn detects_noisy_linear_bot_with_micro_jitter() {
+        let mut window = ActivityWindow::default();
+
+        // Прямая траектория 400px с чередующимся поперечным шумом ±3px (имитация анти-трекера с шумом)
+        let points = [
+            (0, 100, 100),
+            (40, 150, 103),
+            (80, 200, 97),
+            (120, 250, 103),
+            (160, 300, 97),
+            (200, 350, 103),
+            (240, 400, 97),
+            (280, 450, 103),
+            (320, 500, 100),
+        ];
+
+        for (ms, x, y) in points {
+            window.record(&obs_at(ms, ObservationKind::MouseMoved { x, y }));
+        }
+
+        let ObservationKind::MouseKeyboardActivitySummary { kinematics, .. } =
+            window.summary_and_reset(Duration::from_secs(10))
+        else {
+            panic!("expected summary");
+        };
+
+        let kin = kinematics.expect("kinematics must be extracted");
+        assert!(
+            (4500..=5500).contains(&kin.mean_velocity_asymmetry_bps),
+            "expected noisy linear bot asymmetry around 5000 bps, got {}",
+            kin.mean_velocity_asymmetry_bps
+        );
+        assert!(
+            kin.mean_straightness_ratio_bps <= 10200,
+            "expected smoothed straightness <= 1.02 (10200 bps), got {}",
+            kin.mean_straightness_ratio_bps
         );
     }
 }
