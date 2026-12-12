@@ -1,0 +1,492 @@
+import { useMemo, useState } from "react";
+import {
+    Area,
+    AreaChart,
+    Bar,
+    BarChart,
+    CartesianGrid,
+    Cell,
+    ReferenceLine,
+    ResponsiveContainer,
+    Tooltip,
+    XAxis,
+    YAxis,
+} from "recharts";
+import type {
+    AnalyticsReport,
+    ConfidenceTimelinePoint,
+    KinematicDistributionBucket,
+} from "../types";
+
+interface AnalyticsChartsProps {
+    report: AnalyticsReport;
+}
+
+function formatShortDuration(ms: number): string {
+    if (!Number.isFinite(ms) || ms <= 0) return "0s";
+    const totalSeconds = Math.round(ms / 1000);
+    if (totalSeconds < 60) return `${totalSeconds}s`;
+
+    const totalMinutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    if (totalMinutes < 60) {
+        return seconds === 0 ? `${totalMinutes}m` : `${totalMinutes}m ${seconds}s`;
+    }
+
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    return minutes === 0 ? `${hours}h` : `${hours}h ${minutes}m`;
+}
+
+function formatShortTime(iso: string): string {
+    return new Intl.DateTimeFormat(undefined, {
+        hour: "2-digit",
+        minute: "2-digit",
+    }).format(new Date(iso));
+}
+
+function formatPct(value: number): string {
+    return `${Math.round(Math.max(0, Math.min(1, value)) * 100)}%`;
+}
+
+function TimelineTooltip({
+    active,
+    payload,
+}: {
+    active?: boolean;
+    payload?: Array<{ payload?: ConfidenceTimelinePoint & { label: string; pct: number } }>;
+}) {
+    const item = payload?.[0]?.payload;
+    if (!active || !item) return null;
+
+    return (
+        <div className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs shadow-lg shadow-slate-900/10">
+            <p className="font-semibold text-ink">
+                {formatShortTime(item.start)} – {formatShortTime(item.end)}
+            </p>
+            <p className="mt-1 text-slate-600">
+                P(human): <strong className="text-ink">{item.pct}%</strong> · {item.bucket_count}{" "}
+                {item.bucket_count === 1 ? "bucket" : "buckets"}
+            </p>
+            {item.flag_codes.length > 0 && (
+                <p className="mt-1 font-mono text-[11px] text-red-700">
+                    {item.flag_codes.join(", ")}
+                </p>
+            )}
+        </div>
+    );
+}
+
+function CurveTooltip({
+    active,
+    payload,
+    xPrefix,
+}: {
+    active?: boolean;
+    payload?: Array<{ payload?: { xPct: number; densityPct: number; tailPct: number } }>;
+    xPrefix: string;
+}) {
+    const item = payload?.[0]?.payload;
+    if (!active || !item) return null;
+
+    return (
+        <div className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs shadow-lg shadow-slate-900/10">
+            <p className="font-semibold text-ink">
+                {xPrefix} = {item.xPct}%
+            </p>
+            <p className="mt-1 text-slate-600">
+                Relative density: <strong className="text-ink">{item.densityPct}%</strong>
+            </p>
+            <p className="text-slate-600">
+                P({xPrefix} ≥ {item.xPct}%): <strong className="text-ink">{item.tailPct}%</strong>
+            </p>
+        </div>
+    );
+}
+
+function KinematicHistogramCard({
+    title,
+    subtitle,
+    bins,
+}: {
+    title: string;
+    subtitle: string;
+    bins: KinematicDistributionBucket[];
+}) {
+    return (
+        <div className="rounded-xl border border-slate-200/70 bg-slate-50/40 p-3">
+            <div className="mb-2 flex items-baseline justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-700">{title}</span>
+                <span className="text-[11px] text-slate-400">{subtitle}</span>
+            </div>
+            <div className="h-36 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={bins} margin={{ top: 6, right: 6, left: -24, bottom: 0 }}>
+                        <CartesianGrid vertical={false} stroke="#e2e8f0" strokeDasharray="3 4" />
+                        <XAxis
+                            dataKey="label"
+                            axisLine={false}
+                            tickLine={false}
+                            tick={{ fill: "#64748b", fontSize: 10 }}
+                        />
+                        <YAxis
+                            allowDecimals={false}
+                            axisLine={false}
+                            tickLine={false}
+                            tick={{ fill: "#94a3b8", fontSize: 10 }}
+                        />
+                        <Tooltip
+                            cursor={{ fill: "rgba(15, 23, 42, 0.04)" }}
+                            formatter={(value) => [`${Number(value)} buckets`, "Count"]}
+                            contentStyle={{
+                                border: "1px solid #e2e8e5",
+                                borderRadius: "10px",
+                                fontSize: "12px",
+                            }}
+                        />
+                        <Bar dataKey="count" radius={[4, 4, 0, 0]} isAnimationActive={false}>
+                            {bins.map((entry) => (
+                                <Cell
+                                    key={entry.label}
+                                    fill={entry.is_human_zone ? "#237a63" : "#d97706"}
+                                />
+                            ))}
+                        </Bar>
+                    </BarChart>
+                </ResponsiveContainer>
+            </div>
+        </div>
+    );
+}
+
+export function AnalyticsCharts({ report }: AnalyticsChartsProps) {
+    const [selectedProjectName, setSelectedProjectName] = useState<string>("");
+
+    const timelineData = useMemo(
+        () =>
+            report.confidence_timeline.map((pt) => ({
+                ...pt,
+                label: formatShortTime(pt.start),
+                pct: Math.round(Math.max(0, Math.min(1, pt.human_probability)) * 100),
+            })),
+        [report.confidence_timeline],
+    );
+
+    const betaData = useMemo(
+        () =>
+            report.human_confidence_distribution?.curve.map((pt) => ({
+                xPct: Math.round(pt.x * 100),
+                densityPct: Math.round(pt.density * 100),
+                tailPct: Math.round(pt.prob_at_least * 100),
+            })) ?? [],
+        [report.human_confidence_distribution],
+    );
+
+    const activeProject = useMemo(() => {
+        if (report.project_distributions.length === 0) return null;
+        return (
+            report.project_distributions.find((p) => p.project === selectedProjectName) ??
+            report.project_distributions[0]
+        );
+    }, [report.project_distributions, selectedProjectName]);
+
+    const projectCurveData = useMemo(
+        () =>
+            activeProject?.share_distribution.map((pt) => ({
+                xPct: Math.round(pt.x * 100),
+                densityPct: Math.round(pt.density * 100),
+                tailPct: Math.round(pt.prob_at_least * 100),
+            })) ?? [],
+        [activeProject],
+    );
+
+    const hasAnything =
+        timelineData.length > 0 ||
+        betaData.length > 0 ||
+        projectCurveData.length > 0 ||
+        report.kinematic_distributions !== null;
+
+    if (!hasAnything) {
+        return null;
+    }
+
+    return (
+        <div className="space-y-5 px-5 pt-5 sm:px-6">
+            {/* 1. Временная линия P(human | t) и Beta-распределение уверенности */}
+            {(timelineData.length > 0 || report.human_confidence_distribution !== null) && (
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                    {timelineData.length > 0 && (
+                        <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                    <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                                        Human probability timeline
+                                    </span>
+                                    <p className="mt-0.5 text-xs text-slate-400">
+                                        Sliding-window P(human | t) across active buckets
+                                    </p>
+                                </div>
+                                <span className="rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-600">
+                                    {timelineData.length} windows
+                                </span>
+                            </div>
+                            <div className="mt-3 h-52 w-full">
+                                <ResponsiveContainer width="100%" height="100%">
+                                    <AreaChart
+                                        data={timelineData}
+                                        margin={{ top: 10, right: 12, left: -18, bottom: 0 }}
+                                    >
+                                        <CartesianGrid
+                                            vertical={false}
+                                            stroke="#e8ece9"
+                                            strokeDasharray="3 5"
+                                        />
+                                        <XAxis
+                                            dataKey="label"
+                                            axisLine={false}
+                                            tickLine={false}
+                                            minTickGap={24}
+                                            tick={{ fill: "#64748b", fontSize: 11 }}
+                                        />
+                                        <YAxis
+                                            domain={[0, 100]}
+                                            axisLine={false}
+                                            tickLine={false}
+                                            tickFormatter={(v) => `${v}%`}
+                                            tick={{ fill: "#94a3b8", fontSize: 11 }}
+                                        />
+                                        <ReferenceLine
+                                            y={80}
+                                            stroke="#237a63"
+                                            strokeDasharray="3 3"
+                                            strokeOpacity={0.5}
+                                        />
+                                        <ReferenceLine
+                                            y={50}
+                                            stroke="#d97706"
+                                            strokeDasharray="3 3"
+                                            strokeOpacity={0.5}
+                                        />
+                                        <Tooltip content={<TimelineTooltip />} />
+                                        <Area
+                                            type="stepAfter"
+                                            dataKey="pct"
+                                            stroke="#237a63"
+                                            strokeWidth={2}
+                                            fill="#237a63"
+                                            fillOpacity={0.14}
+                                            isAnimationActive={false}
+                                        />
+                                    </AreaChart>
+                                </ResponsiveContainer>
+                            </div>
+                        </div>
+                    )}
+
+                    {report.human_confidence_distribution && (
+                        <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                    <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                                        Posterior P(human) distribution
+                                    </span>
+                                    <p className="mt-0.5 text-xs text-slate-400">
+                                        Beta({report.human_confidence_distribution.alpha.toFixed(1)},{" "}
+                                        {report.human_confidence_distribution.beta.toFixed(1)}) density
+                                        &amp; tail certainty
+                                    </p>
+                                </div>
+                                <div className="flex flex-wrap gap-1.5 text-[11px] font-medium">
+                                    <span className="rounded-lg bg-slate-100 px-2 py-1 text-slate-700">
+                                        Mean {formatPct(report.human_confidence_distribution.mean)}
+                                    </span>
+                                    <span className="rounded-lg bg-slate-100 px-2 py-1 text-slate-700">
+                                        80% CI [{formatPct(report.human_confidence_distribution.p10)}–
+                                        {formatPct(report.human_confidence_distribution.p90)}]
+                                    </span>
+                                    <span className="rounded-lg bg-slate-100 px-2 py-1 text-slate-500">
+                                        {report.human_confidence_distribution.sample_buckets} buckets
+                                    </span>
+                                </div>
+                            </div>
+                            <div className="mt-3 h-52 w-full">
+                                <ResponsiveContainer width="100%" height="100%">
+                                    <AreaChart
+                                        data={betaData}
+                                        margin={{ top: 10, right: 12, left: -18, bottom: 0 }}
+                                    >
+                                        <CartesianGrid
+                                            vertical={false}
+                                            stroke="#e8ece9"
+                                            strokeDasharray="3 5"
+                                        />
+                                        <XAxis
+                                            dataKey="xPct"
+                                            axisLine={false}
+                                            tickLine={false}
+                                            tickFormatter={(v) => `${v}%`}
+                                            tick={{ fill: "#64748b", fontSize: 11 }}
+                                        />
+                                        <YAxis
+                                            domain={[0, 100]}
+                                            axisLine={false}
+                                            tickLine={false}
+                                            tickFormatter={(v) => `${v}%`}
+                                            tick={{ fill: "#94a3b8", fontSize: 11 }}
+                                        />
+                                        <Tooltip content={<CurveTooltip xPrefix="P(human)" />} />
+                                        <Area
+                                            type="monotone"
+                                            dataKey="densityPct"
+                                            stroke="#4f6fa8"
+                                            strokeWidth={2}
+                                            fill="#4f6fa8"
+                                            fillOpacity={0.18}
+                                            isAnimationActive={false}
+                                        />
+                                    </AreaChart>
+                                </ResponsiveContainer>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            )}
+
+            {/* 2. Вероятностное распределение доли времени по проектам */}
+            {activeProject && (
+                <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                        <div>
+                            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                                Project time probability distribution
+                            </span>
+                            <p className="mt-0.5 text-xs text-slate-400">
+                                Includes nearby terminal, docs &amp; uncategorized context weighted by
+                                temporal proximity
+                            </p>
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5">
+                            {report.project_distributions.map((proj) => {
+                                const selected = proj.project === activeProject.project;
+                                return (
+                                    <button
+                                        key={proj.project}
+                                        type="button"
+                                        onClick={() => setSelectedProjectName(proj.project)}
+                                        className={`rounded-lg border px-2.5 py-1 font-mono text-xs transition ${
+                                            selected
+                                                ? "border-accent bg-emerald-50 font-semibold text-accent"
+                                                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                                        }`}
+                                    >
+                                        {proj.project} ({formatPct(proj.expected_share)})
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+
+                    <div className="mt-3 flex flex-wrap gap-2 text-xs">
+                        <span className="rounded-lg bg-emerald-50 px-2.5 py-1 font-medium text-emerald-800">
+                            Expected: {formatShortDuration(activeProject.expected_duration_ms)} (
+                            {formatPct(activeProject.expected_share)})
+                        </span>
+                        <span className="rounded-lg bg-slate-100 px-2.5 py-1 text-slate-700">
+                            80% CI: {formatShortDuration(activeProject.p10_duration_ms)} –{" "}
+                            {formatShortDuration(activeProject.p90_duration_ms)} (
+                            {formatPct(activeProject.p10_share)}–{formatPct(activeProject.p90_share)})
+                        </span>
+                        <span className="rounded-lg bg-slate-100 px-2.5 py-1 text-slate-600">
+                            Direct confirmed: {formatShortDuration(activeProject.direct_duration_ms)}
+                        </span>
+                        <span className="rounded-lg bg-slate-100 px-2.5 py-1 text-slate-500">
+                            σ = {formatShortDuration(activeProject.std_dev_ms)}
+                        </span>
+                    </div>
+
+                    <div className="mt-3 h-52 w-full">
+                        <ResponsiveContainer width="100%" height="100%">
+                            <AreaChart
+                                data={projectCurveData}
+                                margin={{ top: 10, right: 12, left: -18, bottom: 0 }}
+                            >
+                                <CartesianGrid
+                                    vertical={false}
+                                    stroke="#e8ece9"
+                                    strokeDasharray="3 5"
+                                />
+                                <XAxis
+                                    dataKey="xPct"
+                                    axisLine={false}
+                                    tickLine={false}
+                                    tickFormatter={(v) => `${v}%`}
+                                    tick={{ fill: "#64748b", fontSize: 11 }}
+                                />
+                                <YAxis
+                                    domain={[0, 100]}
+                                    axisLine={false}
+                                    tickLine={false}
+                                    tickFormatter={(v) => `${v}%`}
+                                    tick={{ fill: "#94a3b8", fontSize: 11 }}
+                                />
+                                <Tooltip content={<CurveTooltip xPrefix="Share" />} />
+                                <Area
+                                    type="monotone"
+                                    dataKey="densityPct"
+                                    stroke="#237a63"
+                                    strokeWidth={2}
+                                    fill="#237a63"
+                                    fillOpacity={0.16}
+                                    isAnimationActive={false}
+                                />
+                            </AreaChart>
+                        </ResponsiveContainer>
+                    </div>
+                </div>
+            )}
+
+            {/* 3. Кинематические распределения */}
+            {report.kinematic_distributions && (
+                <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                                Kinematic distributions
+                            </span>
+                            <p className="mt-0.5 text-xs text-slate-400">
+                                Green = physiological human zone · Amber = synthetic/anomalous zone
+                            </p>
+                        </div>
+                        <span className="rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-600">
+                            {report.kinematic_distributions.total_samples} trajectory buckets
+                        </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                        <KinematicHistogramCard
+                            title="Velocity asymmetry (t_peak / MT)"
+                            subtitle="Human norm: 0.25–0.42"
+                            bins={report.kinematic_distributions.asymmetry_bins}
+                        />
+                        <KinematicHistogramCard
+                            title="Fitts' throughput (bps)"
+                            subtitle="Human norm: 1.5–7.5 bps"
+                            bins={report.kinematic_distributions.throughput_bins}
+                        />
+                        <KinematicHistogramCard
+                            title="Trajectory straightness (L / A)"
+                            subtitle="Human norm: 1.02–1.25"
+                            bins={report.kinematic_distributions.straightness_bins}
+                        />
+                        <KinematicHistogramCard
+                            title="Pre-click hover pause"
+                            subtitle="Human norm: ≥ 15 ms"
+                            bins={report.kinematic_distributions.hover_ms_bins}
+                        />
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+}

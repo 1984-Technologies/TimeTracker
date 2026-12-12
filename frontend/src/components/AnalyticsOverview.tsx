@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { formatDateTime } from "../lib";
 import type { AnalyticsReport } from "../types";
+import { AnalyticsCharts } from "./AnalyticsCharts";
 
 interface AnalyticsOverviewProps {
     report: AnalyticsReport;
@@ -288,6 +289,9 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
                     )}
                 </div>
             </div>
+
+            <AnalyticsCharts report={report} />
+
             {/* Вердикты детекторов и список аномалий */}
             <div className="px-5 py-5 sm:px-6">
                 <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
