@@ -123,21 +123,21 @@ impl ActivityWindow {
         let mut stroke = std::mem::take(&mut self.active_stroke);
         let mut pre_click_hover_ms = None;
 
-        if let Some((cx, cy, click_time)) = click {
-            if let Some(&last) = stroke.last() {
-                let hover: Duration = (click_time - last.t).try_into().unwrap_or(Duration::ZERO);
-                if hover <= MAX_HOVER_GAP {
-                    pre_click_hover_ms = Some(hover.as_secs_f64() * 1000.0);
-                }
+        if let Some((cx, cy, click_time)) = click
+            && let Some(&last) = stroke.last()
+        {
+            let hover: Duration = (click_time - last.t).try_into().unwrap_or(Duration::ZERO);
+            if hover <= MAX_HOVER_GAP {
+                pre_click_hover_ms = Some(hover.as_secs_f64() * 1000.0);
+            }
 
-                // Если клик пришел с небольшой поправкой координат, добавляем точку клика в траекторию
-                if hypot(cx - last.x, cy - last.y) > 0.5 {
-                    stroke.push(CursorSample {
-                        x: cx,
-                        y: cy,
-                        t: click_time,
-                    });
-                }
+            // Если клик пришел с небольшой поправкой координат, добавляем точку клика в траекторию
+            if hypot(cx - last.x, cy - last.y) > 0.5 {
+                stroke.push(CursorSample {
+                    x: cx,
+                    y: cy,
+                    t: click_time,
+                });
             }
         }
 

@@ -371,7 +371,7 @@ fn build_noisy_bot_events(now: OffsetDateTime) -> Vec<Event> {
     let mut step = 0u32;
     while t < now - Duration::seconds(15) {
         step += 1;
-        let is_click = step % 5 == 0;
+        let is_click = step.is_multiple_of(5);
         events.push(make_event(
             t,
             EventKind::Observation(ObservationKind::MouseKeyboardActivitySummary {
@@ -444,12 +444,7 @@ fn build_real_dev_events(now: OffsetDateTime) -> Vec<Event> {
         "jetbrains-rustrover",
         Some("TT-42 — TimeTracker [~/RustRoverProjects/TimeTracker] – mod.rs"),
     );
-    emit_human_buckets(
-        &mut events,
-        start,
-        start + Duration::minutes(25),
-        &mut step,
-    );
+    emit_human_buckets(&mut events, start, start + Duration::minutes(25), &mut step);
 
     focus(&mut events, 25, "alacritty", Some("Cargo.toml"));
     emit_human_buckets(
@@ -619,7 +614,7 @@ fn build_noisy_wander_mixed_events(now: OffsetDateTime) -> Vec<Event> {
     let mut bot_step = 0u32;
     while t < bot_end {
         bot_step += 1;
-        let is_click = bot_step % 16 == 0;
+        let is_click = bot_step.is_multiple_of(16);
         events.push(make_event(
             t,
             EventKind::Observation(ObservationKind::MouseKeyboardActivitySummary {

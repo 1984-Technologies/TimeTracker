@@ -163,9 +163,16 @@ impl BucketCadenceDetector {
         let mut clicks_in_run = 0usize;
 
         for &bucket in buckets {
-            if bucket.keypress_count == 0 && bucket.mouse_click_count == 0 && bucket.mouse_move_count >= 5 {
+            if bucket.keypress_count == 0
+                && bucket.mouse_click_count == 0
+                && bucket.mouse_move_count >= 5
+            {
                 run.push(bucket);
-            } else if bucket.keypress_count == 0 && bucket.mouse_click_count == 1 && clicks_in_run == 0 && !run.is_empty() {
+            } else if bucket.keypress_count == 0
+                && bucket.mouse_click_count == 1
+                && clicks_in_run == 0
+                && !run.is_empty()
+            {
                 clicks_in_run = 1;
                 run.push(bucket);
             } else {
@@ -195,7 +202,10 @@ impl BucketCadenceDetector {
             return None;
         }
 
-        let counts: Vec<f64> = motion_buckets.iter().map(|b| b.mouse_move_count as f64).collect();
+        let counts: Vec<f64> = motion_buckets
+            .iter()
+            .map(|b| b.mouse_move_count as f64)
+            .collect();
         let (mean, std_dev) = mean_and_std(&counts);
         if mean <= 0.0 {
             return None;
@@ -224,7 +234,10 @@ impl BucketCadenceDetector {
         let mut run: Vec<&InputBucket> = Vec::new();
 
         for &bucket in buckets {
-            if bucket.mouse_move_count >= 5 && bucket.keypress_count == 0 && bucket.mouse_click_count == 0 {
+            if bucket.mouse_move_count >= 5
+                && bucket.keypress_count == 0
+                && bucket.mouse_click_count == 0
+            {
                 run.push(bucket);
             } else {
                 if run.len() >= self.min_sustained_mouse_only_buckets {

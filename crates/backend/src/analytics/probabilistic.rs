@@ -429,7 +429,9 @@ fn extract_task_anchor(seg: &ActivitySegment) -> Option<ExtractedTask> {
 }
 
 fn extract_ticket_key(title: &str) -> Option<String> {
-    const IGNORED_PREFIXES: &[&str] = &["UTF", "SHA", "MD", "ISO", "HTTP", "HTTPS", "WIN", "X86", "AMD"];
+    const IGNORED_PREFIXES: &[&str] = &[
+        "UTF", "SHA", "MD", "ISO", "HTTP", "HTTPS", "WIN", "X86", "AMD",
+    ];
     let bytes = title.as_bytes();
     let len = bytes.len();
     let mut i = 0;
@@ -449,8 +451,8 @@ fn extract_ticket_key(title: &str) -> Option<String> {
                     d_end += 1;
                 }
                 let digit_len = d_end - d_start;
-                let is_boundary_after = d_end == len
-                    || (!bytes[d_end].is_ascii_alphanumeric() && bytes[d_end] != b'-');
+                let is_boundary_after =
+                    d_end == len || (!bytes[d_end].is_ascii_alphanumeric() && bytes[d_end] != b'-');
                 if (1..=6).contains(&digit_len) && is_boundary_after {
                     let prefix = title[i..p_end].to_ascii_uppercase();
                     if !IGNORED_PREFIXES.contains(&prefix.as_str()) {
@@ -501,7 +503,9 @@ fn extract_source_file_name(title: &str) -> Option<String> {
         let cleaned = chunk
             .trim()
             .trim_start_matches("Commit:")
-            .trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | ':' | ',' | ';' | '"' | '\''))
+            .trim_matches(|c: char| {
+                matches!(c, '(' | ')' | '[' | ']' | ':' | ',' | ';' | '"' | '\'')
+            })
             .split('(')
             .next()
             .unwrap_or("")
@@ -552,8 +556,7 @@ fn erf_approx(x: f64) -> f64 {
     let sign = if x < 0.0 { -1.0 } else { 1.0 };
     let ax = x.abs();
     let t = 1.0 / (1.0 + 0.327_591_1 * ax);
-    let poly = ((((1.061_405_429 * t - 1.453_152_027) * t + 1.421_413_741) * t
-        - 0.284_496_736)
+    let poly = ((((1.061_405_429 * t - 1.453_152_027) * t + 1.421_413_741) * t - 0.284_496_736)
         * t
         + 0.254_829_592)
         * t;
@@ -1088,7 +1091,11 @@ mod tests {
 
         let bot_dist = compute_human_confidence_distribution(&segments, Some(0.0))
             .expect("bot beta dist must exist");
-        assert!(bot_dist.p90 < 0.25, "expected p90 < 0.25, got {}", bot_dist.p90);
+        assert!(
+            bot_dist.p90 < 0.25,
+            "expected p90 < 0.25, got {}",
+            bot_dist.p90
+        );
 
         let human_dist = compute_human_confidence_distribution(&segments, Some(1.0))
             .expect("human beta dist must exist");
@@ -1162,7 +1169,9 @@ mod tests {
 
         let buckets: Vec<InputBucket> = (0..10)
             .map(|i| InputBucket {
-                occurred_at: session_start + time::Duration::minutes(i) + time::Duration::seconds(10),
+                occurred_at: session_start
+                    + time::Duration::minutes(i)
+                    + time::Duration::seconds(10),
                 duration: Duration::from_secs(10),
                 keypress_count: 20,
                 mouse_click_count: 1,
@@ -1180,7 +1189,11 @@ mod tests {
 
         let timeline = compute_confidence_timeline(&segments, &[], range_start, range_end);
         assert_eq!(timeline.len(), 10);
-        assert!(timeline.iter().all(|pt| (pt.end - pt.start) <= time::Duration::seconds(60)));
+        assert!(
+            timeline
+                .iter()
+                .all(|pt| (pt.end - pt.start) <= time::Duration::seconds(60))
+        );
     }
 
     #[test]
@@ -1225,7 +1238,9 @@ mod tests {
             is_idle: false,
             context: Some(WorkContext {
                 app_id: "org.mozilla.firefox".to_owned(),
-                window_title: Some("PR #58 · 1984-technologies/TimeTracker — Mozilla Firefox".to_owned()),
+                window_title: Some(
+                    "PR #58 · 1984-technologies/TimeTracker — Mozilla Firefox".to_owned(),
+                ),
                 browser_domain: None,
                 browser_title: None,
                 browser_window_id: None,
@@ -1255,12 +1270,13 @@ mod tests {
             buckets: vec![],
         };
 
-        let dists = compute_task_distributions(
-            &[seg_ticket, seg_terminal, seg_pr, seg_docs],
-            420_000,
-        );
+        let dists =
+            compute_task_distributions(&[seg_ticket, seg_terminal, seg_pr, seg_docs], 420_000);
 
-        let tt42 = dists.iter().find(|d| d.task == "TT-42").expect("TT-42 task");
+        let tt42 = dists
+            .iter()
+            .find(|d| d.task == "TT-42")
+            .expect("TT-42 task");
         assert_eq!(tt42.source_kind, "ticket");
         assert_eq!(tt42.direct_duration_ms, 120_000);
         assert!(tt42.expected_duration_ms > tt42.direct_duration_ms);

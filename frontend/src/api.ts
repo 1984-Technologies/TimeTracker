@@ -72,15 +72,22 @@ export async function getUserActions(
   }
 }
 
+export interface AnalyticsQuery extends ActionsQuery {
+  excludeDeviceIds?: string[];
+}
+
 export function getUserAnalytics(
     userId: string,
-    query: ActionsQuery,
+    query: AnalyticsQuery,
     signal?: AbortSignal,
 ): Promise<AnalyticsReport> {
   const params = new URLSearchParams({
     start: query.start,
     end: query.end,
   });
+  if (query.excludeDeviceIds && query.excludeDeviceIds.length > 0) {
+    params.set("exclude_device_ids", query.excludeDeviceIds.join(","));
+  }
 
   return request<AnalyticsReport>(
       `/users/${encodeURIComponent(userId)}/analytics?${params.toString()}`,

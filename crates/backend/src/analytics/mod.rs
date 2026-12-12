@@ -5,10 +5,14 @@ pub mod ports;
 pub mod probabilistic;
 pub mod timeline;
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use time::OffsetDateTime;
-use timetracker_model::UserId;
+use timetracker_model::{DeviceId, UserId};
 
 pub use model::{
     ActivityCategory, ActivitySegment, AnalyticsError, AnalyticsReport, AnomalyFlag,
@@ -45,6 +49,16 @@ impl AnalyticsEngine {
         start: OffsetDateTime,
         end: OffsetDateTime,
     ) -> Result<AnalyticsReport, AnalyticsError> {
+        self.analyze_user_filtered(user_id, start, end, None).await
+    }
+
+    pub async fn analyze_user_filtered(
+        &self,
+        user_id: UserId,
+        start: OffsetDateTime,
+        end: OffsetDateTime,
+        excluded_devices: Option<&HashSet<DeviceId>>,
+    ) -> Result<AnalyticsReport, AnalyticsError> {
         if start > end {
             return Err(AnalyticsError::InvalidRange(
                 "start must be <= end".to_owned(),
@@ -76,10 +90,15 @@ impl AnalyticsEngine {
             });
         }
 
-        let events = self
+        let mut events = self
             .source
             .fetch_stream(user_id, start, effective_end)
             .await?;
+        if let Some(excluded) = excluded_devices
+            && !excluded.is_empty()
+        {
+            events.retain(|event| !excluded.contains(&event.device_id));
+        }
         let segments = build_timeline(events, start, effective_end, self.classifier.as_ref());
         let mut active_work = Duration::ZERO;
         let mut idle_time = Duration::ZERO;
@@ -212,8 +231,10 @@ impl AnalyticsEngine {
             probabilistic::compute_task_distributions(&segments, active_work_ms);
         let confidence_timeline =
             probabilistic::compute_confidence_timeline(&segments, &verdicts, start, effective_end);
-        let human_confidence_distribution =
-            probabilistic::compute_human_confidence_distribution(&segments, overall_human_confidence);
+        let human_confidence_distribution = probabilistic::compute_human_confidence_distribution(
+            &segments,
+            overall_human_confidence,
+        );
         let kinematic_distributions = probabilistic::compute_kinematic_distributions(&segments);
 
         Ok(AnalyticsReport {
@@ -257,7 +278,7 @@ fn compute_median(values: &mut [u64]) -> u64 {
     }
     values.sort_unstable();
     let mid = values.len() / 2;
-    if values.len() % 2 == 0 {
+    if values.len().is_multiple_of(2) {
         (values[mid - 1] + values[mid]) / 2
     } else {
         values[mid]
@@ -280,10 +301,10 @@ fn is_context_switch(prev: &WorkContext, curr: &WorkContext) -> bool {
     if prev.app_id != curr.app_id {
         return true;
     }
-    if let (Some(prev_tab), Some(curr_tab)) = (prev.browser_tab_id, curr.browser_tab_id) {
-        if prev.browser_window_id != curr.browser_window_id || prev_tab != curr_tab {
-            return true;
-        }
+    if let (Some(prev_tab), Some(curr_tab)) = (prev.browser_tab_id, curr.browser_tab_id)
+        && (prev.browser_window_id != curr.browser_window_id || prev_tab != curr_tab)
+    {
+        return true;
     }
     match (&prev.browser_domain, &curr.browser_domain) {
         (Some(a), Some(b)) => a != b,
@@ -479,5 +500,42 @@ mod tests {
 
         // 2 переключения вкладок внутри Firefox: 10 -> 11 и 11 -> 12
         assert_eq!(report.context_switches, 2);
+    }
+
+    #[tokio::test]
+    async fn excludes_filtered_devices_from_analytics() {
+        let dev_keep = DeviceId(Uuid::new_v4());
+        let dev_drop = DeviceId(Uuid::new_v4());
+        let events = vec![
+            TelemetryEvent {
+                device_id: dev_keep,
+                occurred_at: ts(0),
+                kind: TelemetryKind::WindowFocus {
+                    app_id: "jetbrains-rustrover".to_owned(),
+                    title: Some("TimeTracker – mod.rs".to_owned()),
+                },
+            },
+            TelemetryEvent {
+                device_id: dev_drop,
+                occurred_at: ts(20),
+                kind: TelemetryKind::WindowFocus {
+                    app_id: "org.telegram.desktop".to_owned(),
+                    title: Some("Chat".to_owned()),
+                },
+            },
+        ];
+
+        let mut excluded = HashSet::new();
+        excluded.insert(dev_drop);
+
+        let engine = AnalyticsEngine::with_defaults(Arc::new(StaticSource(events)));
+        let report = engine
+            .analyze_user_filtered(UserId(Uuid::new_v4()), ts(0), ts(60), Some(&excluded))
+            .await
+            .unwrap();
+
+        assert_eq!(report.deep_work_ms, 60_000);
+        assert_eq!(report.communication_ms, 0);
+        assert_eq!(report.context_switches, 0);
     }
 }

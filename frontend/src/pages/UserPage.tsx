@@ -68,9 +68,15 @@ export function UserPage() {
     enabled: Boolean(userId),
   });
 
+  const excludedDeviceIds = useMemo(
+    () => [...excludedDevices].sort(),
+    [excludedDevices],
+  );
+
   const analytics = useQuery({
-    queryKey: ["analytics", userId, appliedRange.start, appliedRange.end],
-    queryFn: ({ signal }) => getUserAnalytics(userId, appliedRange, signal),
+    queryKey: ["analytics", userId, appliedRange.start, appliedRange.end, excludedDeviceIds],
+    queryFn: ({ signal }) =>
+      getUserAnalytics(userId, { ...appliedRange, excludeDeviceIds: excludedDeviceIds }, signal),
     enabled: Boolean(userId),
   });
 

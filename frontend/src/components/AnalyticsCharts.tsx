@@ -15,6 +15,7 @@ import {
 import type {
     AnalyticsReport,
     ConfidenceTimelinePoint,
+    DistributionPoint,
     KinematicDistributionBucket,
 } from "../types";
 
@@ -47,6 +48,61 @@ function formatShortTime(iso: string): string {
 
 function formatPct(value: number): string {
     return `${Math.round(Math.max(0, Math.min(1, value)) * 100)}%`;
+}
+
+function tailProbabilityAtPct(points: DistributionPoint[], thresholdPct: number): number {
+    if (points.length === 0) return 0;
+    const exact = points.find((pt) => Math.round(pt.x * 100) === thresholdPct);
+    if (exact) return exact.prob_at_least;
+    const target = thresholdPct / 100;
+    let closest = points[0];
+    for (const pt of points) {
+        if (Math.abs(pt.x - target) < Math.abs(closest.x - target)) {
+            closest = pt;
+        }
+    }
+    return closest.prob_at_least;
+}
+
+function ShareThresholdControl({
+    label,
+    thresholdPct,
+    onChange,
+    activeWorkMs,
+    points,
+    accentColor,
+}: {
+    label: string;
+    thresholdPct: number;
+    onChange: (pct: number) => void;
+    activeWorkMs: number;
+    points: DistributionPoint[];
+    accentColor: string;
+}) {
+    const tailProb = tailProbabilityAtPct(points, thresholdPct);
+    const thresholdMs = Math.round((thresholdPct / 100) * activeWorkMs);
+
+    return (
+        <div className="mt-3 flex flex-col gap-2 rounded-xl border border-slate-200/70 bg-slate-50/60 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+            <label className="flex flex-1 items-center gap-3 text-xs text-slate-600">
+                <span className="shrink-0 font-medium text-slate-700">{label} threshold</span>
+                <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={thresholdPct}
+                    onChange={(event) => onChange(Number(event.target.value))}
+                    style={{ accentColor }}
+                    className="h-1.5 w-full max-w-52 cursor-pointer"
+                />
+            </label>
+            <span className="text-xs font-medium text-slate-700">
+                P(≥ {thresholdPct}% / {formatShortDuration(thresholdMs)}) ={" "}
+                <strong style={{ color: accentColor }}>{formatPct(tailProb)}</strong>
+            </span>
+        </div>
+    );
 }
 
 function TimelineTooltip({
@@ -162,6 +218,8 @@ function KinematicHistogramCard({
 export function AnalyticsCharts({ report }: AnalyticsChartsProps) {
     const [selectedProjectName, setSelectedProjectName] = useState<string>("");
     const [selectedTaskName, setSelectedTaskName] = useState<string>("");
+    const [projectThresholdPct, setProjectThresholdPct] = useState<number>(30);
+    const [taskThresholdPct, setTaskThresholdPct] = useState<number>(25);
 
     const timelineData = useMemo(
         () =>
@@ -451,6 +509,12 @@ export function AnalyticsCharts({ report }: AnalyticsChartsProps) {
                                     tick={{ fill: "#94a3b8", fontSize: 11 }}
                                 />
                                 <Tooltip content={<CurveTooltip xPrefix="Share" />} />
+                                <ReferenceLine
+                                    x={projectThresholdPct}
+                                    stroke="#237a63"
+                                    strokeDasharray="4 4"
+                                    strokeWidth={1.5}
+                                />
                                 <Area
                                     type="monotone"
                                     dataKey="densityPct"
@@ -463,6 +527,15 @@ export function AnalyticsCharts({ report }: AnalyticsChartsProps) {
                             </AreaChart>
                         </ResponsiveContainer>
                     </div>
+
+                    <ShareThresholdControl
+                        label={activeProject.project}
+                        thresholdPct={projectThresholdPct}
+                        onChange={setProjectThresholdPct}
+                        activeWorkMs={report.active_work_ms}
+                        points={activeProject.share_distribution}
+                        accentColor="#237a63"
+                    />
                 </div>
             )}
 
@@ -557,6 +630,12 @@ export function AnalyticsCharts({ report }: AnalyticsChartsProps) {
                                     tick={{ fill: "#94a3b8", fontSize: 11 }}
                                 />
                                 <Tooltip content={<CurveTooltip xPrefix="Task share" />} />
+                                <ReferenceLine
+                                    x={taskThresholdPct}
+                                    stroke="#4f6fa8"
+                                    strokeDasharray="4 4"
+                                    strokeWidth={1.5}
+                                />
                                 <Area
                                     type="monotone"
                                     dataKey="densityPct"
@@ -569,6 +648,15 @@ export function AnalyticsCharts({ report }: AnalyticsChartsProps) {
                             </AreaChart>
                         </ResponsiveContainer>
                     </div>
+
+                    <ShareThresholdControl
+                        label={activeTask.task}
+                        thresholdPct={taskThresholdPct}
+                        onChange={setTaskThresholdPct}
+                        activeWorkMs={report.active_work_ms}
+                        points={activeTask.share_distribution}
+                        accentColor="#4f6fa8"
+                    />
                 </div>
             )}
 
