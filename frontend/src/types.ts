@@ -78,6 +78,23 @@ export interface ProjectTimeDistribution {
     share_distribution: DistributionPoint[];
 }
 
+export interface TaskTimeDistribution {
+    task: string;
+    project: string | null;
+    source_kind: string;
+    direct_duration_ms: number;
+    expected_duration_ms: number;
+    std_dev_ms: number;
+    p10_duration_ms: number;
+    p50_duration_ms: number;
+    p90_duration_ms: number;
+    expected_share: number;
+    p10_share: number;
+    p90_share: number;
+    task_confidence: number;
+    share_distribution: DistributionPoint[];
+}
+
 export interface ConfidenceTimelinePoint {
     start: string;
     end: string;
@@ -125,6 +142,7 @@ export interface AnalyticsReport {
     overall_human_confidence: number | null;
     verdicts: DetectorVerdict[];
     project_distributions: ProjectTimeDistribution[];
+    task_distributions: TaskTimeDistribution[];
     confidence_timeline: ConfidenceTimelinePoint[];
     human_confidence_distribution: HumanConfidenceDistribution | null;
     kinematic_distributions: KinematicDistributions | null;

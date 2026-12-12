@@ -161,6 +161,7 @@ function KinematicHistogramCard({
 
 export function AnalyticsCharts({ report }: AnalyticsChartsProps) {
     const [selectedProjectName, setSelectedProjectName] = useState<string>("");
+    const [selectedTaskName, setSelectedTaskName] = useState<string>("");
 
     const timelineData = useMemo(
         () =>
@@ -200,10 +201,29 @@ export function AnalyticsCharts({ report }: AnalyticsChartsProps) {
         [activeProject],
     );
 
+    const activeTask = useMemo(() => {
+        if (report.task_distributions.length === 0) return null;
+        return (
+            report.task_distributions.find((t) => t.task === selectedTaskName) ??
+            report.task_distributions[0]
+        );
+    }, [report.task_distributions, selectedTaskName]);
+
+    const taskCurveData = useMemo(
+        () =>
+            activeTask?.share_distribution.map((pt) => ({
+                xPct: Math.round(pt.x * 100),
+                densityPct: Math.round(pt.density * 100),
+                tailPct: Math.round(pt.prob_at_least * 100),
+            })) ?? [],
+        [activeTask],
+    );
+
     const hasAnything =
         timelineData.length > 0 ||
         betaData.length > 0 ||
         projectCurveData.length > 0 ||
+        taskCurveData.length > 0 ||
         report.kinematic_distributions !== null;
 
     if (!hasAnything) {
@@ -437,6 +457,112 @@ export function AnalyticsCharts({ report }: AnalyticsChartsProps) {
                                     stroke="#237a63"
                                     strokeWidth={2}
                                     fill="#237a63"
+                                    fillOpacity={0.16}
+                                    isAnimationActive={false}
+                                />
+                            </AreaChart>
+                        </ResponsiveContainer>
+                    </div>
+                </div>
+            )}
+
+            {/* 2.5. Вероятностное распределение времени по конкретным задачам */}
+            {activeTask && (
+                <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                        <div>
+                            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                                Task time probability distribution
+                            </span>
+                            <p className="mt-0.5 text-xs text-slate-400">
+                                Inferred from tickets, PR/issue numbers &amp; active source files
+                                with adjacent unattributed context
+                            </p>
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5">
+                            {report.task_distributions.map((item) => {
+                                const selected = item.task === activeTask.task;
+                                const kindTag = item.source_kind === "ticket" ? "ticket" : "file";
+                                return (
+                                    <button
+                                        key={item.task}
+                                        type="button"
+                                        onClick={() => setSelectedTaskName(item.task)}
+                                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-xs transition ${
+                                            selected
+                                                ? "border-[#4f6fa8] bg-slate-100 font-semibold text-[#3b5687]"
+                                                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                                        }`}
+                                    >
+                                        <span className="rounded bg-slate-200/70 px-1 py-0.5 text-[10px] font-sans uppercase text-slate-600">
+                                            {kindTag}
+                                        </span>
+                                        <span>{item.task}</span>
+                                        <span className="opacity-70">
+                                            ({formatPct(item.expected_share)})
+                                        </span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+
+                    <div className="mt-3 flex flex-wrap gap-2 text-xs">
+                        <span className="rounded-lg bg-blue-50 px-2.5 py-1 font-medium text-[#3b5687]">
+                            Expected: {formatShortDuration(activeTask.expected_duration_ms)} (
+                            {formatPct(activeTask.expected_share)})
+                        </span>
+                        <span className="rounded-lg bg-slate-100 px-2.5 py-1 text-slate-700">
+                            80% CI: {formatShortDuration(activeTask.p10_duration_ms)} –{" "}
+                            {formatShortDuration(activeTask.p90_duration_ms)} (
+                            {formatPct(activeTask.p10_share)}–{formatPct(activeTask.p90_share)})
+                        </span>
+                        <span className="rounded-lg bg-slate-100 px-2.5 py-1 text-slate-600">
+                            Direct confirmed: {formatShortDuration(activeTask.direct_duration_ms)}
+                        </span>
+                        <span className="rounded-lg bg-emerald-50 px-2.5 py-1 font-medium text-emerald-800">
+                            Signal confidence: {formatPct(activeTask.task_confidence)}
+                        </span>
+                        {activeTask.project && (
+                            <span className="rounded-lg bg-slate-100 px-2.5 py-1 font-mono text-slate-600">
+                                Project: {activeTask.project}
+                            </span>
+                        )}
+                    </div>
+
+                    <div className="mt-3 h-52 w-full">
+                        <ResponsiveContainer width="100%" height="100%">
+                            <AreaChart
+                                data={taskCurveData}
+                                margin={{ top: 10, right: 12, left: -18, bottom: 0 }}
+                            >
+                                <CartesianGrid
+                                    vertical={false}
+                                    stroke="#e8ece9"
+                                    strokeDasharray="3 5"
+                                />
+                                <XAxis
+                                    dataKey="xPct"
+                                    axisLine={false}
+                                    tickLine={false}
+                                    tickFormatter={(v) => `${v}%`}
+                                    tick={{ fill: "#64748b", fontSize: 11 }}
+                                />
+                                <YAxis
+                                    domain={[0, 100]}
+                                    axisLine={false}
+                                    tickLine={false}
+                                    tickFormatter={(v) => `${v}%`}
+                                    tick={{ fill: "#94a3b8", fontSize: 11 }}
+                                />
+                                <Tooltip content={<CurveTooltip xPrefix="Task share" />} />
+                                <Area
+                                    type="monotone"
+                                    dataKey="densityPct"
+                                    stroke="#4f6fa8"
+                                    strokeWidth={2}
+                                    fill="#4f6fa8"
                                     fillOpacity={0.16}
                                     isAnimationActive={false}
                                 />

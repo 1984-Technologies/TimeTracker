@@ -5,7 +5,7 @@ use time::{Duration, OffsetDateTime};
 use super::model::{
     ActivityCategory, ActivitySegment, AnomalyFlag, ConfidenceTimelinePoint, DetectorVerdict,
     DistributionPoint, HumanConfidenceDistribution, InputBucket, KinematicDistributionBucket,
-    KinematicDistributions, KinematicFeatures, ProjectTimeDistribution,
+    KinematicDistributions, KinematicFeatures, ProjectTimeDistribution, TaskTimeDistribution,
 };
 
 const ANCHOR_DECAY_SECONDS: f64 = 180.0;
@@ -170,6 +170,355 @@ pub fn compute_project_distributions(
     });
 
     results
+}
+
+#[derive(Clone, Debug)]
+struct TaskAnchorInfo {
+    start: OffsetDateTime,
+    end: OffsetDateTime,
+    task_key: String,
+    project_key: Option<String>,
+    confidence: f64,
+}
+
+#[derive(Clone, Debug)]
+struct ExtractedTask {
+    task: String,
+    project: Option<String>,
+    source_kind: &'static str,
+    confidence: f64,
+}
+
+/// Вычисляет вероятностное распределение времени по конкретным задачам (тикеты, PR/issue, файлы).
+pub fn compute_task_distributions(
+    segments: &[ActivitySegment],
+    active_work_ms: u64,
+) -> Vec<TaskTimeDistribution> {
+    if active_work_ms == 0 {
+        return Vec::new();
+    }
+
+    let mut task_meta: HashMap<String, (String, Option<String>, &'static str)> = HashMap::new();
+    let mut anchors: Vec<TaskAnchorInfo> = Vec::new();
+    let mut seg_tasks: Vec<Option<String>> = vec![None; segments.len()];
+
+    for (idx, seg) in segments.iter().enumerate() {
+        if let Some(extracted) = extract_task_anchor(seg) {
+            let key = extracted.task.to_ascii_lowercase();
+            let proj_key = extracted.project.as_ref().map(|p| p.to_ascii_lowercase());
+            task_meta.entry(key.clone()).or_insert_with(|| {
+                (
+                    extracted.task.clone(),
+                    extracted.project.clone(),
+                    extracted.source_kind,
+                )
+            });
+            anchors.push(TaskAnchorInfo {
+                start: seg.start,
+                end: seg.end,
+                task_key: key.clone(),
+                project_key: proj_key,
+                confidence: extracted.confidence,
+            });
+            seg_tasks[idx] = Some(key);
+        }
+    }
+
+    if anchors.is_empty() {
+        return Vec::new();
+    }
+
+    #[derive(Default)]
+    struct TaskAcc {
+        direct_ms: f64,
+        expected_ms: f64,
+        variance_ms2: f64,
+    }
+
+    let mut acc: HashMap<String, TaskAcc> = HashMap::new();
+    for key in task_meta.keys() {
+        acc.insert(key.clone(), TaskAcc::default());
+    }
+
+    for (idx, seg) in segments.iter().enumerate() {
+        if seg.is_idle {
+            continue;
+        }
+        let d_ms = seg.duration().as_secs_f64() * 1000.0;
+        if d_ms <= 0.0 {
+            continue;
+        }
+
+        if let Some(task_key) = &seg_tasks[idx] {
+            if let Some(entry) = acc.get_mut(task_key) {
+                entry.direct_ms += d_ms;
+                entry.expected_ms += d_ms;
+            }
+            continue;
+        }
+
+        let w0 = match &seg.category {
+            ActivityCategory::Communication | ActivityCategory::Distraction => continue,
+            ActivityCategory::DeepWork { .. } => 0.25,
+            ActivityCategory::Uncategorized => 0.65,
+        };
+
+        let seg_project_key = match &seg.category {
+            ActivityCategory::DeepWork {
+                project: Some(name),
+            } => Some(name.to_ascii_lowercase()),
+            _ => None,
+        };
+
+        let prev_anchor = anchors.iter().rfind(|a| a.end <= seg.start);
+        let next_anchor = anchors.iter().find(|a| a.start >= seg.end);
+
+        let mut weights: HashMap<&str, f64> = HashMap::new();
+        for (anchor, dt) in [
+            prev_anchor.map(|a| (a, (seg.start - a.end).as_seconds_f64().max(0.0))),
+            next_anchor.map(|a| (a, (a.start - seg.end).as_seconds_f64().max(0.0))),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let same_project_bonus = match (&seg_project_key, &anchor.project_key) {
+                (Some(sp), Some(ap)) if sp == ap => 1.5,
+                _ => 1.0,
+            };
+            let w = (-dt / ANCHOR_DECAY_SECONDS).exp() * anchor.confidence * same_project_bonus;
+            *weights.entry(anchor.task_key.as_str()).or_insert(0.0) += w;
+        }
+
+        let weight_sum: f64 = weights.values().sum();
+        if weight_sum <= 0.0 {
+            continue;
+        }
+
+        let total_w = w0 + weight_sum;
+        for (key, w) in weights {
+            let p = (w / total_w).clamp(0.0, 1.0);
+            if let Some(entry) = acc.get_mut(key) {
+                entry.expected_ms += d_ms * p;
+                entry.variance_ms2 += d_ms * d_ms * p * (1.0 - p);
+            }
+        }
+    }
+
+    let active_f = active_work_ms as f64;
+    let mut results: Vec<TaskTimeDistribution> = acc
+        .into_iter()
+        .filter_map(|(key, stats)| {
+            let (task, project, source_kind) = task_meta.get(&key)?.clone();
+            let direct_ms = stats.direct_ms.round().clamp(0.0, active_f);
+            let mu = stats.expected_ms.clamp(direct_ms, active_f);
+            let sigma = stats.variance_ms2.max(0.0).sqrt();
+
+            const Z10: f64 = -1.281_551_565_544_600_4;
+            const Z90: f64 = 1.281_551_565_544_600_4;
+
+            let p10 = (mu + Z10 * sigma).clamp(direct_ms, mu);
+            let p50 = mu;
+            let p90 = (mu + Z90 * sigma).clamp(mu, active_f);
+
+            let expected_share = (mu / active_f).clamp(0.0, 1.0);
+            let p10_share = (p10 / active_f).clamp(0.0, 1.0);
+            let p90_share = (p90 / active_f).clamp(0.0, 1.0);
+
+            let direct_sec = direct_ms / 1000.0;
+            let growth = 1.0 - (-direct_sec / 600.0).exp();
+            let task_confidence = if source_kind == "ticket" {
+                0.92 + 0.07 * growth
+            } else {
+                0.78 + 0.17 * growth
+            };
+
+            let curve_sigma_s = (sigma / active_f).max(0.02 * expected_share).max(0.008);
+            let share_distribution = build_normal_share_curve(expected_share, curve_sigma_s);
+
+            Some(TaskTimeDistribution {
+                task,
+                project,
+                source_kind: source_kind.to_owned(),
+                direct_duration_ms: direct_ms as u64,
+                expected_duration_ms: mu.round() as u64,
+                std_dev_ms: sigma.round() as u64,
+                p10_duration_ms: p10.round() as u64,
+                p50_duration_ms: p50.round() as u64,
+                p90_duration_ms: p90.round() as u64,
+                expected_share,
+                p10_share,
+                p90_share,
+                task_confidence,
+                share_distribution,
+            })
+        })
+        .collect();
+
+    results.sort_by(|a, b| {
+        b.expected_duration_ms
+            .cmp(&a.expected_duration_ms)
+            .then_with(|| a.task.cmp(&b.task))
+    });
+    results.truncate(12);
+
+    results
+}
+
+fn extract_task_anchor(seg: &ActivitySegment) -> Option<ExtractedTask> {
+    if seg.is_idle
+        || matches!(
+            seg.category,
+            ActivityCategory::Communication | ActivityCategory::Distraction
+        )
+    {
+        return None;
+    }
+
+    let ctx = seg.context.as_ref()?;
+    let project = match &seg.category {
+        ActivityCategory::DeepWork { project } => project.clone(),
+        _ => None,
+    };
+
+    let titles = [ctx.browser_title.as_deref(), ctx.window_title.as_deref()];
+
+    // Приоритет 1: ключ трекера (TT-42) или issue/PR (#58)
+    for title in titles.into_iter().flatten() {
+        if let Some(ticket) = extract_ticket_key(title) {
+            return Some(ExtractedTask {
+                task: ticket,
+                project,
+                source_kind: "ticket",
+                confidence: 0.95,
+            });
+        }
+        if let Some(issue_num) = extract_hash_issue(title) {
+            let task = match &project {
+                Some(proj) => format!("{proj} {issue_num}"),
+                None => issue_num,
+            };
+            return Some(ExtractedTask {
+                task,
+                project,
+                source_kind: "ticket",
+                confidence: 0.95,
+            });
+        }
+    }
+
+    // Приоритет 2: имя исходного файла или документа
+    for title in [ctx.browser_title.as_deref(), ctx.window_title.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(file_name) = extract_source_file_name(title) {
+            let task = match &project {
+                Some(proj) => format!("{proj}: {file_name}"),
+                None => file_name,
+            };
+            return Some(ExtractedTask {
+                task,
+                project,
+                source_kind: "source_file",
+                confidence: 0.85,
+            });
+        }
+    }
+
+    None
+}
+
+fn extract_ticket_key(title: &str) -> Option<String> {
+    const IGNORED_PREFIXES: &[&str] = &["UTF", "SHA", "MD", "ISO", "HTTP", "HTTPS", "WIN", "X86", "AMD"];
+    let bytes = title.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        let is_boundary_before = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        if is_boundary_before && bytes[i].is_ascii_alphabetic() {
+            let mut p_end = i + 1;
+            while p_end < len && bytes[p_end].is_ascii_alphanumeric() && p_end - i < 10 {
+                p_end += 1;
+            }
+            let prefix_len = p_end - i;
+            if (2..=10).contains(&prefix_len) && p_end + 1 < len && bytes[p_end] == b'-' {
+                let d_start = p_end + 1;
+                let mut d_end = d_start;
+                while d_end < len && bytes[d_end].is_ascii_digit() {
+                    d_end += 1;
+                }
+                let digit_len = d_end - d_start;
+                let is_boundary_after = d_end == len
+                    || (!bytes[d_end].is_ascii_alphanumeric() && bytes[d_end] != b'-');
+                if (1..=6).contains(&digit_len) && is_boundary_after {
+                    let prefix = title[i..p_end].to_ascii_uppercase();
+                    if !IGNORED_PREFIXES.contains(&prefix.as_str()) {
+                        let digits = &title[d_start..d_end];
+                        return Some(format!("{prefix}-{digits}"));
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+
+    None
+}
+
+fn extract_hash_issue(title: &str) -> Option<String> {
+    let bytes = title.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        if bytes[i] == b'#' {
+            let boundary_before = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+            let d_start = i + 1;
+            let mut d_end = d_start;
+            while d_end < len && bytes[d_end].is_ascii_digit() {
+                d_end += 1;
+            }
+            let digit_len = d_end - d_start;
+            let boundary_after = d_end == len || !bytes[d_end].is_ascii_alphanumeric();
+            if boundary_before && (1..=6).contains(&digit_len) && boundary_after {
+                return Some(format!("#{}", &title[d_start..d_end]));
+            }
+        }
+        i += 1;
+    }
+
+    None
+}
+
+fn extract_source_file_name(title: &str) -> Option<String> {
+    const CODE_EXTS: &[&str] = &[
+        "rs", "ts", "tsx", "js", "jsx", "py", "go", "c", "cpp", "h", "hpp", "java", "kt", "toml",
+        "json", "yaml", "yml", "md", "sql", "html", "css", "scss", "sh",
+    ];
+
+    for chunk in title.split(&['—', '–', '|', ' '][..]) {
+        let cleaned = chunk
+            .trim()
+            .trim_start_matches("Commit:")
+            .trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | ':' | ',' | ';' | '"' | '\''))
+            .split('(')
+            .next()
+            .unwrap_or("")
+            .trim();
+
+        if cleaned.is_empty() || cleaned.contains('/') || cleaned.contains('\\') {
+            continue;
+        }
+        if let Some((stem, ext)) = cleaned.rsplit_once('.')
+            && !stem.is_empty()
+            && CODE_EXTS.iter().any(|&e| ext.eq_ignore_ascii_case(e))
+        {
+            return Some(cleaned.to_owned());
+        }
+    }
+
+    None
 }
 
 fn build_normal_share_curve(mu_s: f64, sigma_s: f64) -> Vec<DistributionPoint> {
@@ -830,5 +1179,98 @@ mod tests {
         let timeline = compute_confidence_timeline(&segments, &[], range_start, range_end);
         assert_eq!(timeline.len(), 10);
         assert!(timeline.iter().all(|pt| (pt.end - pt.start) <= time::Duration::seconds(60)));
+    }
+
+    #[test]
+    fn extracts_ticket_and_file_tasks_and_attributes_adjacent_context() {
+        let seg_ticket = ActivitySegment {
+            start: ts(0),
+            end: ts(120),
+            is_idle: false,
+            context: Some(WorkContext {
+                app_id: "jetbrains-rustrover".to_owned(),
+                window_title: Some("TimeTracker [feat/TT-42] – probabilistic.rs".to_owned()),
+                browser_domain: None,
+                browser_title: None,
+            }),
+            category: ActivityCategory::DeepWork {
+                project: Some("TimeTracker".to_owned()),
+            },
+            buckets: vec![],
+        };
+
+        let seg_terminal = ActivitySegment {
+            start: ts(120),
+            end: ts(220),
+            is_idle: false,
+            context: Some(WorkContext {
+                app_id: "org.kde.konsole".to_owned(),
+                window_title: Some("magus : zsh — Konsole".to_owned()),
+                browser_domain: None,
+                browser_title: None,
+            }),
+            category: ActivityCategory::DeepWork { project: None },
+            buckets: vec![],
+        };
+
+        let seg_pr = ActivitySegment {
+            start: ts(220),
+            end: ts(320),
+            is_idle: false,
+            context: Some(WorkContext {
+                app_id: "org.mozilla.firefox".to_owned(),
+                window_title: Some("PR #58 · 1984-technologies/TimeTracker — Mozilla Firefox".to_owned()),
+                browser_domain: None,
+                browser_title: None,
+            }),
+            category: ActivityCategory::DeepWork {
+                project: Some("TimeTracker".to_owned()),
+            },
+            buckets: vec![],
+        };
+
+        let seg_docs = ActivitySegment {
+            start: ts(320),
+            end: ts(420),
+            is_idle: false,
+            context: Some(WorkContext {
+                app_id: "obsidian".to_owned(),
+                window_title: Some("architecture.md — Docs".to_owned()),
+                browser_domain: None,
+                browser_title: None,
+            }),
+            category: ActivityCategory::DeepWork {
+                project: Some("Docs".to_owned()),
+            },
+            buckets: vec![],
+        };
+
+        let dists = compute_task_distributions(
+            &[seg_ticket, seg_terminal, seg_pr, seg_docs],
+            420_000,
+        );
+
+        let tt42 = dists.iter().find(|d| d.task == "TT-42").expect("TT-42 task");
+        assert_eq!(tt42.source_kind, "ticket");
+        assert_eq!(tt42.direct_duration_ms, 120_000);
+        assert!(tt42.expected_duration_ms > tt42.direct_duration_ms);
+        assert!(tt42.p10_duration_ms <= tt42.p50_duration_ms);
+        assert!(tt42.p50_duration_ms <= tt42.p90_duration_ms);
+        for pair in tt42.share_distribution.windows(2) {
+            assert!(pair[0].prob_at_least >= pair[1].prob_at_least);
+        }
+
+        let pr58 = dists
+            .iter()
+            .find(|d| d.task == "TimeTracker #58")
+            .expect("TimeTracker #58 task");
+        assert_eq!(pr58.source_kind, "ticket");
+        assert!(pr58.expected_duration_ms > pr58.direct_duration_ms);
+
+        let docs_md = dists
+            .iter()
+            .find(|d| d.task == "Docs: architecture.md")
+            .expect("Docs: architecture.md task");
+        assert_eq!(docs_md.source_kind, "source_file");
     }
 }

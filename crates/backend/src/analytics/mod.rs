@@ -14,7 +14,8 @@ pub use model::{
     ActivityCategory, ActivitySegment, AnalyticsError, AnalyticsReport, AnomalyFlag,
     ConfidenceTimelinePoint, DetectorVerdict, DistributionPoint, HumanConfidenceDistribution,
     InputBucket, KinematicDistributionBucket, KinematicDistributions, KinematicFeatures,
-    ProjectBreakdown, ProjectTimeDistribution, TelemetryEvent, TelemetryKind, WorkContext,
+    ProjectBreakdown, ProjectTimeDistribution, TaskTimeDistribution, TelemetryEvent, TelemetryKind,
+    WorkContext,
 };
 pub use ports::{ActivityClassifier, AuthenticityDetector, TelemetrySource};
 pub use timeline::build_timeline;
@@ -68,6 +69,7 @@ impl AnalyticsEngine {
                 overall_human_confidence: None,
                 verdicts: Vec::new(),
                 project_distributions: Vec::new(),
+                task_distributions: Vec::new(),
                 confidence_timeline: Vec::new(),
                 human_confidence_distribution: None,
                 kinematic_distributions: None,
@@ -201,6 +203,8 @@ impl AnalyticsEngine {
         let active_work_ms = duration_to_ms(active_work);
         let project_distributions =
             probabilistic::compute_project_distributions(&segments, active_work_ms);
+        let task_distributions =
+            probabilistic::compute_task_distributions(&segments, active_work_ms);
         let confidence_timeline =
             probabilistic::compute_confidence_timeline(&segments, &verdicts, start, effective_end);
         let human_confidence_distribution =
@@ -222,6 +226,7 @@ impl AnalyticsEngine {
             overall_human_confidence,
             verdicts,
             project_distributions,
+            task_distributions,
             confidence_timeline,
             human_confidence_distribution,
             kinematic_distributions,

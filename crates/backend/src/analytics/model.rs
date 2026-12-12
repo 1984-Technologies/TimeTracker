@@ -151,6 +151,25 @@ pub struct ProjectTimeDistribution {
     pub share_distribution: Vec<DistributionPoint>,
 }
 
+/// Вероятностная оценка времени и доли работы по конкретной задаче (тикет, issue/PR или файл).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaskTimeDistribution {
+    pub task: String,
+    pub project: Option<String>,
+    pub source_kind: String,
+    pub direct_duration_ms: u64,
+    pub expected_duration_ms: u64,
+    pub std_dev_ms: u64,
+    pub p10_duration_ms: u64,
+    pub p50_duration_ms: u64,
+    pub p90_duration_ms: u64,
+    pub expected_share: f64,
+    pub p10_share: f64,
+    pub p90_share: f64,
+    pub task_confidence: f64,
+    pub share_distribution: Vec<DistributionPoint>,
+}
+
 /// Точка на временном графике вероятности «человек vs бот».
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ConfidenceTimelinePoint {
@@ -210,6 +229,7 @@ pub struct AnalyticsReport {
     pub overall_human_confidence: Option<f64>,
     pub verdicts: Vec<DetectorVerdict>,
     pub project_distributions: Vec<ProjectTimeDistribution>,
+    pub task_distributions: Vec<TaskTimeDistribution>,
     pub confidence_timeline: Vec<ConfidenceTimelinePoint>,
     pub human_confidence_distribution: Option<HumanConfidenceDistribution>,
     pub kinematic_distributions: Option<KinematicDistributions>,

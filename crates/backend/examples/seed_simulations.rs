@@ -437,12 +437,12 @@ fn build_real_dev_events(now: OffsetDateTime) -> Vec<Event> {
         ));
     };
 
-    // 0..25м: TimeTracker (IDE) + 25..31м: терминал (Cargo.toml -> project: None) + 31..35м: docs.rs (project: None)
+    // 0..25м: TimeTracker (IDE, TT-42) + 25..31м: терминал (Cargo.toml -> project: None) + 31..35м: docs.rs (project: None)
     focus(
         &mut events,
         0,
         "jetbrains-rustrover",
-        Some("TimeTracker [~/RustRoverProjects/TimeTracker] – mod.rs"),
+        Some("TT-42 — TimeTracker [~/RustRoverProjects/TimeTracker] – mod.rs"),
     );
     emit_human_buckets(
         &mut events,
@@ -472,12 +472,12 @@ fn build_real_dev_events(now: OffsetDateTime) -> Vec<Event> {
         &mut step,
     );
 
-    // 35..52м: снова TimeTracker + 52..60м: Telegram (Communication) + 60..70м: Idle
+    // 35..52м: снова TimeTracker (#58) + 52..60м: Telegram (Communication) + 60..70м: Idle
     focus(
         &mut events,
         35,
         "jetbrains-rustrover",
-        Some("TimeTracker [~/RustRoverProjects/TimeTracker] – probabilistic.rs"),
+        Some("#58 — TimeTracker [~/RustRoverProjects/TimeTracker] – probabilistic.rs"),
     );
     emit_human_buckets(
         &mut events,
@@ -508,12 +508,12 @@ fn build_real_dev_events(now: OffsetDateTime) -> Vec<Event> {
         EventKind::Observation(ObservationKind::IdleChanged { idle: false }),
     ));
 
-    // 70..95м: BillingAPI (VS Code) + 95..101м: ChatGPT (project: None) + 101..107м: YouTube (Distraction)
+    // 70..95м: BillingAPI (VS Code, BILL-17) + 95..101м: ChatGPT (project: None) + 101..107м: YouTube (Distraction)
     focus(
         &mut events,
         70,
         "code",
-        Some("invoice_service.rs — BillingAPI — Visual Studio Code"),
+        Some("BILL-17 — invoice_service.rs — BillingAPI — Visual Studio Code"),
     );
     emit_human_buckets(
         &mut events,
@@ -574,7 +574,7 @@ fn build_real_dev_events(now: OffsetDateTime) -> Vec<Event> {
         &mut events,
         126,
         "jetbrains-rustrover",
-        Some("TimeTracker [~/RustRoverProjects/TimeTracker] – AnalyticsCharts.tsx"),
+        Some("TT-42 — TimeTracker [~/RustRoverProjects/TimeTracker] – AnalyticsCharts.tsx"),
     );
     emit_human_buckets(
         &mut events,
