@@ -9,12 +9,14 @@ use timetracker_backend::auth::{AuthService, hash_password, jwt_key};
 use timetracker_backend::repositories::{AdminAccountRepository, PostgresAdminAccountRepository};
 use timetracker_backend::{
     BackendError,
+    analytics::AnalyticsEngine,
     api::{ApiServer, GrpcMetricsServer, HttpDashboardServer, dashboard_origin},
     collection::MetricsCollectionService,
     dashboard::DashboardService,
     repositories::{
         DeviceRepository, EventRepository, PostgresDeviceRepository, PostgresEventRepository,
-        PostgresUserActionRepository, PostgresUserRepository, UserActionRepository, UserRepository,
+        PostgresTelemetrySource, PostgresUserActionRepository, PostgresUserRepository,
+        UserActionRepository, UserRepository,
     },
 };
 
@@ -113,7 +115,9 @@ async fn main() -> Result<(), BackendError> {
     let user_repository: Arc<dyn UserRepository> =
         Arc::new(PostgresUserRepository::new(db_pool.clone()));
     let user_action_repository: Arc<dyn UserActionRepository> =
-        Arc::new(PostgresUserActionRepository::new(db_pool));
+        Arc::new(PostgresUserActionRepository::new(db_pool.clone()));
+    let telemetry_source = Arc::new(PostgresTelemetrySource::new(db_pool));
+    let analytics_engine = Arc::new(AnalyticsEngine::with_defaults(telemetry_source));
 
     let auth = Arc::new(AuthService::new(
         Arc::new(admin_repository),
@@ -125,10 +129,10 @@ async fn main() -> Result<(), BackendError> {
         device_repository,
         event_repository,
     ));
-    let dashboard_service = Arc::new(DashboardService::new(
-        user_repository,
-        user_action_repository,
-    ));
+    let dashboard_service = Arc::new(
+        DashboardService::new(user_repository, user_action_repository)
+            .with_analytics(analytics_engine),
+    );
 
     let grpc_server = GrpcMetricsServer::new(collection_service).with_auth(auth.clone());
     let http_server = HttpDashboardServer::new(dashboard_service).with_auth(auth);
