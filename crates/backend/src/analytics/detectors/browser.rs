@@ -175,7 +175,7 @@ impl BrowserBehaviorDetector {
                 continue;
             }
 
-            let (mean, std_dev) = mean_and_std(&intervals_sec);
+            let (mean, std_dev) = super::mean_and_std(&intervals_sec);
             if mean <= 0.0 {
                 continue;
             }
@@ -192,7 +192,7 @@ impl BrowserBehaviorDetector {
             }
         }
 
-        merge_overlapping_flags(raw_flags)
+        super::merge_overlapping_flags(raw_flags)
     }
 
     /// Проверка 2: Длительная непрерывная серия чистой мыши на одной вкладке без переключений.
@@ -222,6 +222,15 @@ impl BrowserBehaviorDetector {
             }
 
             for bucket in &seg.buckets {
+                if run.last().is_some_and(|prev| {
+                    (bucket.occurred_at - prev.occurred_at).as_seconds_f64() > 25.0
+                }) {
+                    if let Some(flag) = self.evaluate_static_run(&run) {
+                        flags.push(flag);
+                    }
+                    run.clear();
+                }
+
                 if bucket.mouse_move_count >= 5
                     && bucket.keypress_count == 0
                     && bucket.mouse_click_count == 0
@@ -259,45 +268,6 @@ impl BrowserBehaviorDetector {
             ),
         })
     }
-}
-
-fn mean_and_std(values: &[f64]) -> (f64, f64) {
-    if values.is_empty() {
-        return (0.0, 0.0);
-    }
-    let n = values.len() as f64;
-    let mean = values.iter().sum::<f64>() / n;
-    let variance = values
-        .iter()
-        .map(|v| {
-            let d = v - mean;
-            d * d
-        })
-        .sum::<f64>()
-        / n;
-    (mean, variance.sqrt())
-}
-
-fn merge_overlapping_flags(mut flags: Vec<AnomalyFlag>) -> Vec<AnomalyFlag> {
-    if flags.is_empty() {
-        return flags;
-    }
-    flags.sort_by_key(|f| f.start);
-    let mut merged: Vec<AnomalyFlag> = Vec::with_capacity(flags.len());
-    for flag in flags {
-        if let Some(last) = merged.last_mut()
-            && last.code == flag.code
-            && flag.start <= last.end
-        {
-            if flag.end > last.end {
-                last.end = flag.end;
-            }
-            last.description = flag.description;
-            continue;
-        }
-        merged.push(flag);
-    }
-    merged
 }
 
 #[cfg(test)]

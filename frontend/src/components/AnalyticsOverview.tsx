@@ -8,7 +8,7 @@ import {
     ShieldAlert,
     ShieldCheck,
 } from "lucide-react";
-import { formatDateTime } from "../lib";
+import { formatDateTime, formatDetailedDuration } from "../lib";
 import type { AnalyticsReport } from "../types";
 import { AnalyticsCharts } from "./AnalyticsCharts";
 
@@ -21,22 +21,6 @@ const detectorLabels: Record<string, string> = {
     fitts_kinematic_detector: "Cursor kinematics (Fitts' Law)",
     browser_behavior_detector: "Browser behavior",
 };
-
-function formatDetailedDuration(ms: number): string {
-    if (!Number.isFinite(ms) || ms <= 0) return "0s";
-    const totalSeconds = Math.round(ms / 1000);
-    if (totalSeconds < 60) return `${totalSeconds}s`;
-
-    const totalMinutes = Math.floor(totalSeconds / 60);
-    const seconds = totalSeconds % 60;
-    if (totalMinutes < 60) {
-        return seconds === 0 ? `${totalMinutes}m` : `${totalMinutes}m ${seconds}s`;
-    }
-
-    const hours = Math.floor(totalMinutes / 60);
-    const minutes = totalMinutes % 60;
-    return minutes === 0 ? `${hours}h` : `${hours}h ${minutes}m`;
-}
 
 function confidencePresentation(confidence: number | null) {
     if (confidence === null) {
@@ -121,12 +105,11 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
             aria-label="Behavioral analytics"
             className="mb-6 overflow-hidden border-t border-black/10"
         >
-            {/* Шапка секции + бейдж достоверности */}
             <div className="flex flex-col gap-4 border-b border-slate-100 px-5 py-5 sm:flex-row sm:items-center sm:justify-between sm:px-6">
                 <div className="flex gap-3">
-          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-50 text-accent">
-            <Brain className="size-5" aria-hidden="true" />
-          </span>
+                    <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-50 text-accent">
+                        <Brain className="size-5" aria-hidden="true" />
+                    </span>
                     <div>
                         <h2 className="font-semibold tracking-tight">Behavioral analytics</h2>
                         <p className="mt-0.5 text-xs text-slate-500">
@@ -148,7 +131,6 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
                 </div>
             </div>
 
-            {/* 4 карточки сводных метрик */}
             <div className="grid grid-cols-1 gap-4 px-5 pt-5 sm:grid-cols-2 lg:grid-cols-4 sm:px-6">
                 <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
                     <div className="flex items-center justify-between text-xs font-medium text-slate-500">
@@ -206,21 +188,20 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
                 </div>
             </div>
 
-            {/* Распределение активного времени по категориям */}
             <div className="px-5 pt-5 sm:px-6">
                 <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Time distribution
-            </span>
+                        <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                            Time distribution
+                        </span>
                         <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-slate-600">
                             {categories.map((cat) => (
                                 <div key={cat.key} className="flex items-center gap-1.5">
-                  <span
-                      className="size-2.5 rounded-sm"
-                      style={{ backgroundColor: cat.color }}
-                      aria-hidden="true"
-                  />
+                                    <span
+                                        className="size-2.5 rounded-sm"
+                                        style={{ backgroundColor: cat.color }}
+                                        aria-hidden="true"
+                                    />
                                     <span className="font-medium text-slate-700">{cat.label}</span>
                                     <span className="text-slate-400">{formatDetailedDuration(cat.ms)}</span>
                                 </div>
@@ -245,18 +226,16 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
                 </div>
             </div>
 
-            
-            {/* Разбивка Deep Work по проектам */}
             <div className="px-5 pt-5 sm:px-6">
                 <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
                     <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Projects
-            </span>
+                        <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                            Projects
+                        </span>
                         <span className="text-xs text-slate-400">
-              {report.projects.length}{" "}
+                            {report.projects.length}{" "}
                             {report.projects.length === 1 ? "project" : "projects"} detected
-            </span>
+                        </span>
                     </div>
 
                     {report.projects.length === 0 ? (
@@ -273,9 +252,9 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
                                         <div className="flex items-center justify-between text-xs">
                                             <span className="font-mono font-medium text-slate-800">{item.project}</span>
                                             <span className="text-slate-500">
-                        {formatDetailedDuration(item.duration_ms)}{" "}
+                                                {formatDetailedDuration(item.duration_ms)}{" "}
                                                 <span className="text-slate-400">({pct}%)</span>
-                      </span>
+                                            </span>
                                         </div>
                                         <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
                                             <div
@@ -293,27 +272,26 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
 
             <AnalyticsCharts report={report} />
 
-            {/* Вердикты детекторов и список аномалий */}
             <div className="px-5 py-5 sm:px-6">
                 <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Authenticity checks
-            </span>
+                        <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                            Authenticity checks
+                        </span>
                         <div className="flex flex-wrap gap-2">
                             {report.verdicts.length === 0 ? (
                                 <span className="text-xs text-slate-400">
-                  Not enough input buckets yet (need at least 1 minute of input)
-                </span>
+                                    Not enough input buckets yet (need at least 1 minute of input)
+                                </span>
                             ) : (
                                 report.verdicts.map((verdict) => (
                                     <span
                                         key={verdict.detector}
                                         className="rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700"
                                     >
-                    {detectorLabels[verdict.detector] ?? verdict.detector}:{" "}
+                                        {detectorLabels[verdict.detector] ?? verdict.detector}:{" "}
                                         <strong>{Math.round(verdict.human_confidence * 100)}%</strong>
-                  </span>
+                                    </span>
                                 ))
                             )}
                         </div>
@@ -323,8 +301,8 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
                         <div className="mt-3 flex items-center gap-2 text-sm text-emerald-700">
                             <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
                             <span>
-                No periodic jigglers or synthetic input patterns detected in this range.
-              </span>
+                                No periodic jigglers or synthetic input patterns detected in this range.
+                            </span>
                         </div>
                     ) : (
                         <ul className="mt-3 space-y-2">
@@ -348,8 +326,8 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
                                         </div>
                                     </div>
                                     <span className="shrink-0 font-mono text-[11px] text-amber-800">
-                    {formatDateTime(flag.start)} — {formatDateTime(flag.end)}
-                  </span>
+                                        {formatDateTime(flag.start)} — {formatDateTime(flag.end)}
+                                    </span>
                                 </li>
                             ))}
                         </ul>

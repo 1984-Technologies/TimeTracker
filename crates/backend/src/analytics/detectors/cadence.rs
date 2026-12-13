@@ -121,8 +121,22 @@ impl BucketCadenceDetector {
                 continue;
             }
 
-            let (mean, std_dev) = mean_and_std(&intervals_sec);
+            let (mean, std_dev) = super::mean_and_std(&intervals_sec);
             if mean <= 0.0 {
+                continue;
+            }
+
+            let first = window.first().unwrap().occurred_at;
+            let last = window.last().unwrap().occurred_at;
+
+            // Если внутри интервала между пульсами были реальные нажатия клавиш или клики,
+            // это естественные паузы между набором текста, а не изолированный джиггер.
+            let has_real_input_inside = buckets.iter().any(|b| {
+                b.occurred_at >= first
+                    && b.occurred_at <= last
+                    && (b.keypress_count > 0 || b.mouse_click_count > 0)
+            });
+            if has_real_input_inside {
                 continue;
             }
 
@@ -139,8 +153,6 @@ impl BucketCadenceDetector {
 
             let cv = std_dev / mean;
             if cv <= cv_threshold {
-                let first = window.first().unwrap().occurred_at;
-                let last = window.last().unwrap().occurred_at;
                 raw_flags.push(AnomalyFlag {
                     start: first,
                     end: last,
@@ -152,7 +164,7 @@ impl BucketCadenceDetector {
             }
         }
 
-        merge_overlapping_cadence_flags(raw_flags)
+        super::merge_overlapping_flags(raw_flags)
     }
 
     /// Проверка 2: Поиск длительных отрезков неестественно равномерного движения курсора (smooth_wander),
@@ -163,6 +175,17 @@ impl BucketCadenceDetector {
         let mut clicks_in_run = 0usize;
 
         for &bucket in buckets {
+            if run
+                .last()
+                .is_some_and(|prev| (bucket.occurred_at - prev.occurred_at).as_seconds_f64() > 25.0)
+            {
+                if let Some(flag) = self.evaluate_motion_run(&run) {
+                    flags.push(flag);
+                }
+                run.clear();
+                clicks_in_run = 0;
+            }
+
             if bucket.keypress_count == 0
                 && bucket.mouse_click_count == 0
                 && bucket.mouse_move_count >= 5
@@ -206,7 +229,7 @@ impl BucketCadenceDetector {
             .iter()
             .map(|b| b.mouse_move_count as f64)
             .collect();
-        let (mean, std_dev) = mean_and_std(&counts);
+        let (mean, std_dev) = super::mean_and_std(&counts);
         if mean <= 0.0 {
             return None;
         }
@@ -234,6 +257,26 @@ impl BucketCadenceDetector {
         let mut run: Vec<&InputBucket> = Vec::new();
 
         for &bucket in buckets {
+            if run
+                .last()
+                .is_some_and(|prev| (bucket.occurred_at - prev.occurred_at).as_seconds_f64() > 25.0)
+            {
+                if run.len() >= self.min_sustained_mouse_only_buckets {
+                    let start = run.first().unwrap().occurred_at;
+                    let end = run.last().unwrap().occurred_at + run.last().unwrap().duration;
+                    flags.push(AnomalyFlag {
+                        start,
+                        end,
+                        code: "sustained_mouse_only_no_keyboard".to_owned(),
+                        description: format!(
+                            "Длительная непрерывная активность одной мышью ({} бакетов подряд) без нажатий клавиш и кликов",
+                            run.len()
+                        ),
+                    });
+                }
+                run.clear();
+            }
+
             if bucket.mouse_move_count >= 5
                 && bucket.keypress_count == 0
                 && bucket.mouse_click_count == 0
@@ -273,45 +316,6 @@ impl BucketCadenceDetector {
 
         flags
     }
-}
-
-fn merge_overlapping_cadence_flags(mut flags: Vec<AnomalyFlag>) -> Vec<AnomalyFlag> {
-    if flags.is_empty() {
-        return flags;
-    }
-    flags.sort_by_key(|f| f.start);
-    let mut merged: Vec<AnomalyFlag> = Vec::with_capacity(flags.len());
-    for flag in flags {
-        if let Some(last) = merged.last_mut()
-            && last.code == flag.code
-            && flag.start <= last.end
-        {
-            if flag.end > last.end {
-                last.end = flag.end;
-            }
-            last.description = flag.description;
-            continue;
-        }
-        merged.push(flag);
-    }
-    merged
-}
-
-fn mean_and_std(values: &[f64]) -> (f64, f64) {
-    if values.is_empty() {
-        return (0.0, 0.0);
-    }
-    let n = values.len() as f64;
-    let mean = values.iter().sum::<f64>() / n;
-    let variance = values
-        .iter()
-        .map(|v| {
-            let diff = v - mean;
-            diff * diff
-        })
-        .sum::<f64>()
-        / n;
-    (mean, variance.sqrt())
 }
 
 #[cfg(test)]
@@ -491,6 +495,67 @@ mod tests {
         assert_eq!(verdict.human_confidence, 0.0);
         assert!(
             verdict
+                .flags
+                .iter()
+                .any(|f| f.code == "uniform_synthetic_motion")
+        );
+    }
+
+    #[test]
+    fn does_not_flag_reading_pauses_between_active_typing_as_jiggler() {
+        // Раз в минуту человек на 10с отрывается от печати, чтобы почитать код и чуть сдвинуть мышь,
+        // а между этими моментами активно печатает.
+        let mut buckets = Vec::new();
+        for cycle in 0..6 {
+            let base = 1000 + cycle * 60;
+            buckets.push(InputBucket {
+                occurred_at: ts(base),
+                duration: Duration::from_secs(10),
+                keypress_count: 0,
+                mouse_click_count: 0,
+                mouse_move_count: 8,
+                kinematics: None,
+            });
+            for k in 1..=3 {
+                buckets.push(InputBucket {
+                    occurred_at: ts(base + k * 10),
+                    duration: Duration::from_secs(10),
+                    keypress_count: 35,
+                    mouse_click_count: 1,
+                    mouse_move_count: 10,
+                    kinematics: None,
+                });
+            }
+        }
+
+        let verdict = BucketCadenceDetector::default()
+            .evaluate(&[make_segment(buckets)])
+            .expect("verdict must be produced");
+
+        assert_eq!(verdict.human_confidence, 1.0);
+        assert!(verdict.flags.is_empty());
+    }
+
+    #[test]
+    fn does_not_merge_sparse_mouse_buckets_across_long_gaps_as_continuous_run() {
+        // Разрозненные бакеты с шагом 60 секунд не должны склеиваться в непрерывную серию smooth_wander
+        let buckets: Vec<InputBucket> = (0..14)
+            .map(|i| InputBucket {
+                occurred_at: ts(1000 + i * 60),
+                duration: Duration::from_secs(10),
+                keypress_count: 0,
+                mouse_click_count: 0,
+                mouse_move_count: 18,
+                kinematics: None,
+            })
+            .collect();
+
+        let verdict = BucketCadenceDetector::default()
+            .evaluate(&[make_segment(buckets)])
+            .expect("verdict must be produced");
+
+        assert!(
+            !verdict
                 .flags
                 .iter()
                 .any(|f| f.code == "uniform_synthetic_motion")

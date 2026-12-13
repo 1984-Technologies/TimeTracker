@@ -47,11 +47,12 @@ impl AuthenticityDetector for FittsKinematicDetector {
             let win_end = window.last().unwrap().0.occurred_at + window.last().unwrap().0.duration;
             let n = window.len() as f64;
 
-            let mean_asymmetry = window
+            let asymmetry_values: Vec<f64> = window
                 .iter()
                 .map(|(_, k)| k.mean_velocity_asymmetry)
-                .sum::<f64>()
-                / n;
+                .collect();
+            let (mean_asymmetry, asymmetry_std) = super::mean_and_std(&asymmetry_values);
+            let is_symmetric = (0.47..=0.53).contains(&mean_asymmetry) && asymmetry_std < 0.05;
 
             let mean_tp = window
                 .iter()
@@ -103,15 +104,15 @@ impl AuthenticityDetector for FittsKinematicDetector {
 
             let mut window_anomalous = false;
 
-            // 1. Симметричный профиль скорости (MacKenzie / Yu): кривые Безье дают t_peak/MT ≈ 0.50
-            if (0.45..=0.55).contains(&mean_asymmetry) {
+            // 1. Симметричный профиль скорости (MacKenzie / Yu): кривые Безье дают стабильный пик ~0.50 с малым разбросом
+            if is_symmetric {
                 window_anomalous = true;
                 raw_flags.push(AnomalyFlag {
                     start: win_start,
                     end: win_end,
                     code: "symmetric_velocity_profile".to_owned(),
                     description: format!(
-                        "Симметричный профиль скорости траекторий (t_peak/MT={mean_asymmetry:.2}): отсутствует фаза зрительной доводки по закону Фиттса"
+                        "Симметричный профиль скорости траекторий (t_peak/MT={mean_asymmetry:.2}, std={asymmetry_std:.3}): отсутствует фаза зрительной доводки по закону Фиттса"
                     ),
                 });
             }
@@ -144,14 +145,10 @@ impl AuthenticityDetector for FittsKinematicDetector {
                 });
             }
 
-            // 4. Отсутствие паузы зрительной доводки перед кликами:
-            // короткий hover в сочетании с кинематической аномалией, либо устойчиво строго ~0 мс (>= 5 бакетов)
+            // 4. Отсутствие паузы зрительной доводки перед кликами, подтвержденное кинематикой
             if let Some(hover_ms) = mean_hover_ms
-                && ((hover_ms < 10.0
-                    && (mean_straightness < 1.03
-                        || (0.45..=0.55).contains(&mean_asymmetry)
-                        || mean_alignment < 0.35))
-                    || (click_hovers.len() >= 5 && hover_ms < 2.0))
+                && hover_ms < 10.0
+                && (mean_straightness < 1.03 || is_symmetric || mean_alignment < 0.30)
             {
                 window_anomalous = true;
                 raw_flags.push(AnomalyFlag {
@@ -179,9 +176,8 @@ impl AuthenticityDetector for FittsKinematicDetector {
 
             // 6. Сверхчеловеческая пропускная способность: либо явный телепорт (> 25 бит/с),
             // либо быстрые перелёты (> 8 бит/с) в сочетании с синтетической прямотой или симметричным Безье
-            let is_superhuman_tp = mean_tp > 25.0
-                || (mean_tp > 8.0
-                    && (mean_straightness < 1.03 || (0.45..=0.55).contains(&mean_asymmetry)));
+            let is_superhuman_tp =
+                mean_tp > 25.0 || (mean_tp > 8.0 && (mean_straightness < 1.03 || is_symmetric));
             if is_superhuman_tp {
                 window_anomalous = true;
                 raw_flags.push(AnomalyFlag {
@@ -201,7 +197,7 @@ impl AuthenticityDetector for FittsKinematicDetector {
             }
         }
 
-        let flags = merge_overlapping_flags(raw_flags);
+        let flags = super::merge_overlapping_flags(raw_flags);
 
         let confidence = if flags.is_empty() {
             1.0
@@ -226,35 +222,6 @@ impl AuthenticityDetector for FittsKinematicDetector {
             flags,
         })
     }
-}
-
-/// Объединяет перекрывающиеся или смежные окна с одинаковым кодом аномалии в единый интервал.
-fn merge_overlapping_flags(mut flags: Vec<AnomalyFlag>) -> Vec<AnomalyFlag> {
-    if flags.is_empty() {
-        return flags;
-    }
-
-    flags.sort_by(|a, b| a.code.cmp(&b.code).then_with(|| a.start.cmp(&b.start)));
-
-    let mut merged: Vec<AnomalyFlag> = Vec::with_capacity(flags.len());
-    for flag in flags {
-        if let Some(last) = merged.last_mut()
-            && last.code == flag.code
-            && flag.start <= last.end
-        {
-            if flag.end > last.end {
-                last.end = flag.end;
-            }
-            // Оставляем описание последнего (наиболее свежих) значений метрик
-            last.description = flag.description;
-            continue;
-        }
-        merged.push(flag);
-    }
-
-    // Сортируем итоговые флаги хронологически для отображения в UI
-    merged.sort_by_key(|f| (f.start, f.code.clone()));
-    merged
 }
 
 #[cfg(test)]
@@ -490,6 +457,84 @@ mod tests {
                 },
             ));
         }
+
+        let seg = ActivitySegment {
+            start: ts(1000),
+            end: ts(1100),
+            is_idle: false,
+            context: None,
+            category: ActivityCategory::DeepWork { project: None },
+            buckets,
+        };
+
+        let verdict = FittsKinematicDetector::default()
+            .evaluate(&[seg])
+            .expect("verdict must be produced");
+
+        assert_eq!(verdict.human_confidence, 1.0);
+        assert!(verdict.flags.is_empty());
+    }
+
+    #[test]
+    fn does_not_flag_high_variance_human_asymmetry_averaging_near_half() {
+        // Живые траектории с большим разбросом асимметрии (0.28..0.68), случайно дающие среднее ~0.49
+        let asymmetries = [0.28, 0.67, 0.31, 0.65, 0.34, 0.66, 0.30, 0.68, 0.35, 0.64];
+        let buckets: Vec<InputBucket> = asymmetries
+            .iter()
+            .enumerate()
+            .map(|(i, &asym)| {
+                bucket(
+                    1000 + (i as i64) * 10,
+                    KinematicFeatures {
+                        trajectory_count: 3,
+                        mean_throughput_bps: 4.1 + (i % 4) as f64 * 0.6,
+                        throughput_variance: 1.2,
+                        mean_velocity_asymmetry: asym,
+                        mean_straightness_ratio: 1.09,
+                        mean_pre_click_hover_ms: 70.0,
+                        approach_angle_alignment: 0.72,
+                    },
+                )
+            })
+            .collect();
+
+        let seg = ActivitySegment {
+            start: ts(1000),
+            end: ts(1100),
+            is_idle: false,
+            context: None,
+            category: ActivityCategory::DeepWork { project: None },
+            buckets,
+        };
+
+        let verdict = FittsKinematicDetector::default()
+            .evaluate(&[seg])
+            .expect("verdict must be produced");
+
+        assert_eq!(verdict.human_confidence, 1.0);
+        assert!(verdict.flags.is_empty());
+    }
+
+    #[test]
+    fn does_not_flag_in_place_clicks_with_zero_hover() {
+        // Клики на месте без длинной траектории до клика дают mean_pre_click_hover_ms = 0,
+        // при этом остальные траектории в бакете полностью живые.
+        let buckets: Vec<InputBucket> = (0..10)
+            .map(|i| {
+                bucket(
+                    1000 + (i as i64) * 10,
+                    KinematicFeatures {
+                        trajectory_count: 2,
+                        mean_throughput_bps: 3.8 + (i % 4) as f64 * 0.5,
+                        throughput_variance: 0.9,
+                        mean_velocity_asymmetry: 0.31 + (i % 3) as f64 * 0.03,
+                        mean_straightness_ratio: 1.08,
+                        mean_pre_click_hover_ms: 0.0,
+                        approach_angle_alignment: 0.75,
+                    },
+                )
+            })
+            .collect();
 
         let seg = ActivitySegment {
             start: ts(1000),

@@ -12,6 +12,7 @@ import {
     XAxis,
     YAxis,
 } from "recharts";
+import { formatDetailedDuration } from "../lib";
 import type {
     AnalyticsReport,
     ConfidenceTimelinePoint,
@@ -21,22 +22,6 @@ import type {
 
 interface AnalyticsChartsProps {
     report: AnalyticsReport;
-}
-
-function formatShortDuration(ms: number): string {
-    if (!Number.isFinite(ms) || ms <= 0) return "0s";
-    const totalSeconds = Math.round(ms / 1000);
-    if (totalSeconds < 60) return `${totalSeconds}s`;
-
-    const totalMinutes = Math.floor(totalSeconds / 60);
-    const seconds = totalSeconds % 60;
-    if (totalMinutes < 60) {
-        return seconds === 0 ? `${totalMinutes}m` : `${totalMinutes}m ${seconds}s`;
-    }
-
-    const hours = Math.floor(totalMinutes / 60);
-    const minutes = totalMinutes % 60;
-    return minutes === 0 ? `${hours}h` : `${hours}h ${minutes}m`;
 }
 
 function formatShortTime(iso: string): string {
@@ -98,7 +83,7 @@ function ShareThresholdControl({
                 />
             </label>
             <span className="text-xs font-medium text-slate-700">
-                P(≥ {thresholdPct}% / {formatShortDuration(thresholdMs)}) ={" "}
+                P(≥ {thresholdPct}% / {formatDetailedDuration(thresholdMs)}) ={" "}
                 <strong style={{ color: accentColor }}>{formatPct(tailProb)}</strong>
             </span>
         </div>
@@ -290,7 +275,6 @@ export function AnalyticsCharts({ report }: AnalyticsChartsProps) {
 
     return (
         <div className="space-y-5 px-5 pt-5 sm:px-6">
-            {/* 1. Временная линия P(human | t) и Beta-распределение уверенности */}
             {(timelineData.length > 0 || report.human_confidence_distribution !== null) && (
                 <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                     {timelineData.length > 0 && (
@@ -430,7 +414,6 @@ export function AnalyticsCharts({ report }: AnalyticsChartsProps) {
                 </div>
             )}
 
-            {/* 2. Вероятностное распределение доли времени по проектам */}
             {activeProject && (
                 <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -467,19 +450,19 @@ export function AnalyticsCharts({ report }: AnalyticsChartsProps) {
 
                     <div className="mt-3 flex flex-wrap gap-2 text-xs">
                         <span className="rounded-lg bg-emerald-50 px-2.5 py-1 font-medium text-emerald-800">
-                            Expected: {formatShortDuration(activeProject.expected_duration_ms)} (
+                            Expected: {formatDetailedDuration(activeProject.expected_duration_ms)} (
                             {formatPct(activeProject.expected_share)})
                         </span>
                         <span className="rounded-lg bg-slate-100 px-2.5 py-1 text-slate-700">
-                            80% CI: {formatShortDuration(activeProject.p10_duration_ms)} –{" "}
-                            {formatShortDuration(activeProject.p90_duration_ms)} (
+                            80% CI: {formatDetailedDuration(activeProject.p10_duration_ms)} –{" "}
+                            {formatDetailedDuration(activeProject.p90_duration_ms)} (
                             {formatPct(activeProject.p10_share)}–{formatPct(activeProject.p90_share)})
                         </span>
                         <span className="rounded-lg bg-slate-100 px-2.5 py-1 text-slate-600">
-                            Direct confirmed: {formatShortDuration(activeProject.direct_duration_ms)}
+                            Direct confirmed: {formatDetailedDuration(activeProject.direct_duration_ms)}
                         </span>
                         <span className="rounded-lg bg-slate-100 px-2.5 py-1 text-slate-500">
-                            σ = {formatShortDuration(activeProject.std_dev_ms)}
+                            σ = {formatDetailedDuration(activeProject.std_dev_ms)}
                         </span>
                     </div>
 
@@ -539,7 +522,6 @@ export function AnalyticsCharts({ report }: AnalyticsChartsProps) {
                 </div>
             )}
 
-            {/* 2.5. Вероятностное распределение времени по конкретным задачам */}
             {activeTask && (
                 <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -583,16 +565,16 @@ export function AnalyticsCharts({ report }: AnalyticsChartsProps) {
 
                     <div className="mt-3 flex flex-wrap gap-2 text-xs">
                         <span className="rounded-lg bg-blue-50 px-2.5 py-1 font-medium text-[#3b5687]">
-                            Expected: {formatShortDuration(activeTask.expected_duration_ms)} (
+                            Expected: {formatDetailedDuration(activeTask.expected_duration_ms)} (
                             {formatPct(activeTask.expected_share)})
                         </span>
                         <span className="rounded-lg bg-slate-100 px-2.5 py-1 text-slate-700">
-                            80% CI: {formatShortDuration(activeTask.p10_duration_ms)} –{" "}
-                            {formatShortDuration(activeTask.p90_duration_ms)} (
+                            80% CI: {formatDetailedDuration(activeTask.p10_duration_ms)} –{" "}
+                            {formatDetailedDuration(activeTask.p90_duration_ms)} (
                             {formatPct(activeTask.p10_share)}–{formatPct(activeTask.p90_share)})
                         </span>
                         <span className="rounded-lg bg-slate-100 px-2.5 py-1 text-slate-600">
-                            Direct confirmed: {formatShortDuration(activeTask.direct_duration_ms)}
+                            Direct confirmed: {formatDetailedDuration(activeTask.direct_duration_ms)}
                         </span>
                         <span className="rounded-lg bg-emerald-50 px-2.5 py-1 font-medium text-emerald-800">
                             Signal confidence: {formatPct(activeTask.task_confidence)}
@@ -660,7 +642,6 @@ export function AnalyticsCharts({ report }: AnalyticsChartsProps) {
                 </div>
             )}
 
-            {/* 3. Кинематические распределения */}
             {report.kinematic_distributions && (
                 <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -680,7 +661,7 @@ export function AnalyticsCharts({ report }: AnalyticsChartsProps) {
                     <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                         <KinematicHistogramCard
                             title="Velocity asymmetry (t_peak / MT)"
-                            subtitle="Human norm: 0.25–0.42"
+                            subtitle="Human norm: 0.15–0.46"
                             bins={report.kinematic_distributions.asymmetry_bins}
                         />
                         <KinematicHistogramCard

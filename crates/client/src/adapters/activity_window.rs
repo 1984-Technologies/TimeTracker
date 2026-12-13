@@ -8,9 +8,9 @@ const STROKE_GAP: Duration = Duration::from_millis(150);
 /// Максимальная пауза между остановкой курсора и кликом, считающаяся прицеливанием (hover).
 const MAX_HOVER_GAP: Duration = Duration::from_millis(2_000);
 /// Минимальная прямая дистанция (в пикселях), чтобы траектория учитывалась в статистике.
-const MIN_AMPLITUDE_PX: f64 = 15.0;
+const MIN_AMPLITUDE_PX: f64 = 40.0;
 /// Минимальное число точек в траектории для оценки профиля скорости.
-const MIN_STROKE_SAMPLES: usize = 3;
+const MIN_STROKE_SAMPLES: usize = 5;
 /// Радиус кластеризации кликов для 2D-модели Grossman & Balakrishnan.
 const CLICK_CLUSTER_RADIUS_PX: f64 = 64.0;
 

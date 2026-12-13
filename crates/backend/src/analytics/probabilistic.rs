@@ -129,36 +129,25 @@ pub fn compute_project_distributions(
         .into_iter()
         .filter_map(|(key, stats)| {
             let name = project_names.get(&key)?.clone();
-            let direct_ms = stats.direct_ms.round().clamp(0.0, active_f);
-            let mu = stats.expected_ms.clamp(direct_ms, active_f);
-            let sigma = stats.variance_ms2.max(0.0).sqrt();
-
-            const Z10: f64 = -1.281_551_565_544_600_4;
-            const Z90: f64 = 1.281_551_565_544_600_4;
-
-            let p10 = (mu + Z10 * sigma).clamp(direct_ms, mu);
-            let p50 = mu;
-            let p90 = (mu + Z90 * sigma).clamp(mu, active_f);
-
-            let expected_share = (mu / active_f).clamp(0.0, 1.0);
-            let p10_share = (p10 / active_f).clamp(0.0, 1.0);
-            let p90_share = (p90 / active_f).clamp(0.0, 1.0);
-
-            let curve_sigma_s = (sigma / active_f).max(0.02 * expected_share).max(0.008);
-            let share_distribution = build_normal_share_curve(expected_share, curve_sigma_s);
+            let s = summarize_time_distribution(
+                stats.direct_ms,
+                stats.expected_ms,
+                stats.variance_ms2,
+                active_f,
+            );
 
             Some(ProjectTimeDistribution {
                 project: name,
-                direct_duration_ms: direct_ms as u64,
-                expected_duration_ms: mu.round() as u64,
-                std_dev_ms: sigma.round() as u64,
-                p10_duration_ms: p10.round() as u64,
-                p50_duration_ms: p50.round() as u64,
-                p90_duration_ms: p90.round() as u64,
-                expected_share,
-                p10_share,
-                p90_share,
-                share_distribution,
+                direct_duration_ms: s.direct_duration_ms,
+                expected_duration_ms: s.expected_duration_ms,
+                std_dev_ms: s.std_dev_ms,
+                p10_duration_ms: s.p10_duration_ms,
+                p50_duration_ms: s.p50_duration_ms,
+                p90_duration_ms: s.p90_duration_ms,
+                expected_share: s.expected_share,
+                p10_share: s.p10_share,
+                p90_share: s.p90_share,
+                share_distribution: s.share_distribution,
             })
         })
         .collect();
@@ -309,22 +298,14 @@ pub fn compute_task_distributions(
         .into_iter()
         .filter_map(|(key, stats)| {
             let (task, project, source_kind) = task_meta.get(&key)?.clone();
-            let direct_ms = stats.direct_ms.round().clamp(0.0, active_f);
-            let mu = stats.expected_ms.clamp(direct_ms, active_f);
-            let sigma = stats.variance_ms2.max(0.0).sqrt();
+            let s = summarize_time_distribution(
+                stats.direct_ms,
+                stats.expected_ms,
+                stats.variance_ms2,
+                active_f,
+            );
 
-            const Z10: f64 = -1.281_551_565_544_600_4;
-            const Z90: f64 = 1.281_551_565_544_600_4;
-
-            let p10 = (mu + Z10 * sigma).clamp(direct_ms, mu);
-            let p50 = mu;
-            let p90 = (mu + Z90 * sigma).clamp(mu, active_f);
-
-            let expected_share = (mu / active_f).clamp(0.0, 1.0);
-            let p10_share = (p10 / active_f).clamp(0.0, 1.0);
-            let p90_share = (p90 / active_f).clamp(0.0, 1.0);
-
-            let direct_sec = direct_ms / 1000.0;
+            let direct_sec = (s.direct_duration_ms as f64) / 1000.0;
             let growth = 1.0 - (-direct_sec / 600.0).exp();
             let task_confidence = if source_kind == "ticket" {
                 0.92 + 0.07 * growth
@@ -332,24 +313,21 @@ pub fn compute_task_distributions(
                 0.78 + 0.17 * growth
             };
 
-            let curve_sigma_s = (sigma / active_f).max(0.02 * expected_share).max(0.008);
-            let share_distribution = build_normal_share_curve(expected_share, curve_sigma_s);
-
             Some(TaskTimeDistribution {
                 task,
                 project,
                 source_kind: source_kind.to_owned(),
-                direct_duration_ms: direct_ms as u64,
-                expected_duration_ms: mu.round() as u64,
-                std_dev_ms: sigma.round() as u64,
-                p10_duration_ms: p10.round() as u64,
-                p50_duration_ms: p50.round() as u64,
-                p90_duration_ms: p90.round() as u64,
-                expected_share,
-                p10_share,
-                p90_share,
+                direct_duration_ms: s.direct_duration_ms,
+                expected_duration_ms: s.expected_duration_ms,
+                std_dev_ms: s.std_dev_ms,
+                p10_duration_ms: s.p10_duration_ms,
+                p50_duration_ms: s.p50_duration_ms,
+                p90_duration_ms: s.p90_duration_ms,
+                expected_share: s.expected_share,
+                p10_share: s.p10_share,
+                p90_share: s.p90_share,
                 task_confidence,
-                share_distribution,
+                share_distribution: s.share_distribution,
             })
         })
         .collect();
@@ -525,6 +503,57 @@ fn extract_source_file_name(title: &str) -> Option<String> {
     None
 }
 
+struct TimeDistributionSummary {
+    direct_duration_ms: u64,
+    expected_duration_ms: u64,
+    std_dev_ms: u64,
+    p10_duration_ms: u64,
+    p50_duration_ms: u64,
+    p90_duration_ms: u64,
+    expected_share: f64,
+    p10_share: f64,
+    p90_share: f64,
+    share_distribution: Vec<DistributionPoint>,
+}
+
+fn summarize_time_distribution(
+    raw_direct_ms: f64,
+    raw_expected_ms: f64,
+    variance_ms2: f64,
+    active_f: f64,
+) -> TimeDistributionSummary {
+    const Z10: f64 = -1.281_551_565_544_600_4;
+    const Z90: f64 = 1.281_551_565_544_600_4;
+
+    let direct_ms = raw_direct_ms.round().clamp(0.0, active_f);
+    let mu = raw_expected_ms.clamp(direct_ms, active_f);
+    let sigma = variance_ms2.max(0.0).sqrt();
+
+    let p10 = (mu + Z10 * sigma).clamp(direct_ms, mu);
+    let p50 = mu;
+    let p90 = (mu + Z90 * sigma).clamp(mu, active_f);
+
+    let expected_share = (mu / active_f).clamp(0.0, 1.0);
+    let p10_share = (p10 / active_f).clamp(0.0, 1.0);
+    let p90_share = (p90 / active_f).clamp(0.0, 1.0);
+
+    let curve_sigma_s = (sigma / active_f).max(0.02 * expected_share).max(0.008);
+    let share_distribution = build_normal_share_curve(expected_share, curve_sigma_s);
+
+    TimeDistributionSummary {
+        direct_duration_ms: direct_ms as u64,
+        expected_duration_ms: mu.round() as u64,
+        std_dev_ms: sigma.round() as u64,
+        p10_duration_ms: p10.round() as u64,
+        p50_duration_ms: p50.round() as u64,
+        p90_duration_ms: p90.round() as u64,
+        expected_share,
+        p10_share,
+        p90_share,
+        share_distribution,
+    }
+}
+
 fn build_normal_share_curve(mu_s: f64, sigma_s: f64) -> Vec<DistributionPoint> {
     let mut raw_points = Vec::with_capacity(GRID_STEPS + 1);
     let mut max_pdf = 0.0f64;
@@ -673,6 +702,7 @@ fn is_hard_bot_flag(code: &str) -> bool {
             | "replay_zero_tp_variance"
             | "unnaturally_straight_trajectories"
             | "robotic_pre_click_hover"
+            | "periodic_tab_switching"
     )
 }
 
@@ -837,22 +867,20 @@ pub fn compute_kinematic_distributions(
         return None;
     }
 
-    let mut asym = [0u32; 5];
+    let mut asym = [0u32; 4];
     let mut tp = [0u32; 5];
     let mut straight = [0u32; 4];
     let mut hover = [0u32; 4];
 
     for (bucket, k) in &samples {
-        let a_idx = if k.mean_velocity_asymmetry < 0.25 {
+        let a_idx = if k.mean_velocity_asymmetry < 0.15 {
             0
-        } else if k.mean_velocity_asymmetry < 0.42 {
+        } else if k.mean_velocity_asymmetry < 0.46 {
             1
-        } else if k.mean_velocity_asymmetry < 0.45 {
+        } else if k.mean_velocity_asymmetry <= 0.54 {
             2
-        } else if k.mean_velocity_asymmetry <= 0.55 {
-            3
         } else {
-            4
+            3
         };
         asym[a_idx] += 1;
 
@@ -897,11 +925,10 @@ pub fn compute_kinematic_distributions(
     Some(KinematicDistributions {
         total_samples: u32::try_from(samples.len()).unwrap_or(u32::MAX),
         asymmetry_bins: vec![
-            bin("0.00–0.25", asym[0], false),
-            bin("0.25–0.42", asym[1], true),
-            bin("0.42–0.45", asym[2], false),
-            bin("0.45–0.55", asym[3], false),
-            bin("0.55–1.00", asym[4], false),
+            bin("0.00–0.15", asym[0], false),
+            bin("0.15–0.46", asym[1], true),
+            bin("0.46–0.54", asym[2], false),
+            bin("0.54–1.00", asym[3], false),
         ],
         throughput_bins: vec![
             bin("< 1.5", tp[0], false),
@@ -1154,8 +1181,8 @@ mod tests {
         assert_eq!(kin_dist.total_samples, 2);
         assert_eq!(kin_dist.asymmetry_bins[1].count, 1);
         assert!(kin_dist.asymmetry_bins[1].is_human_zone);
-        assert_eq!(kin_dist.asymmetry_bins[3].count, 1);
-        assert!(!kin_dist.asymmetry_bins[3].is_human_zone);
+        assert_eq!(kin_dist.asymmetry_bins[2].count, 1);
+        assert!(!kin_dist.asymmetry_bins[2].is_human_zone);
         assert_eq!(kin_dist.hover_ms_bins[0].count, 1);
         assert_eq!(kin_dist.hover_ms_bins[2].count, 1);
     }
