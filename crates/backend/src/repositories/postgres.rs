@@ -6,6 +6,7 @@ use timetracker_model::{DeviceId, Event, EventId, EventKind, ObservationKind, Us
 use crate::auth::{AdminAccountRecord, DeviceRecord};
 use crate::{
     BackendError,
+    analytics::{ActivityLabel, AnalyticsError, TabCorrection, TabObservation},
     dashboard::{TimeRange, UserAction, UserActionKind, UserSummary},
     repositories::{DeviceRepository, EventRepository, UserActionRepository, UserRepository},
 };
@@ -257,15 +258,20 @@ fn action(event: &Event) -> Option<UserAction> {
         EventKind::CollectorStarted => UserActionKind::CollectorStarted,
         EventKind::CollectorStopped => UserActionKind::CollectorStopped,
         EventKind::Heartbeat => UserActionKind::Heartbeat,
+        EventKind::SensorHeartbeat { observation_type } => UserActionKind::SensorHeartbeat {
+            observation_type: *observation_type,
+        },
         EventKind::Observation(ObservationKind::IdleChanged { idle }) => {
             UserActionKind::IdleChanged { idle: *idle }
         }
-        EventKind::Observation(ObservationKind::FocusedApplicationChanged { app_id, title }) => {
-            UserActionKind::FocusedApplicationChanged {
-                app_id: app_id.clone(),
-                title: title.clone(),
-            }
-        }
+        EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+            app_id,
+            title,
+            ..
+        }) => UserActionKind::FocusedApplicationChanged {
+            app_id: app_id.clone(),
+            title: title.clone(),
+        },
         EventKind::AdapterStatus {
             adapter_id,
             observation_type,
@@ -453,6 +459,115 @@ impl PostgresTelemetrySource {
 
 #[async_trait]
 impl crate::analytics::TelemetrySource for PostgresTelemetrySource {
+    async fn app_rules(
+        &self,
+        user_id: UserId,
+    ) -> Result<Vec<(String, ActivityLabel)>, AnalyticsError> {
+        let rows = sqlx::query_as::<_, (String, Json<ActivityLabel>)>(
+            "SELECT app_id, to_jsonb(label) FROM activity_app_rules WHERE user_id = $1",
+        )
+        .bind(user_id.0)
+        .fetch_all(&self.0)
+        .await
+        .map_err(|err| AnalyticsError::Source(err.to_string()))?;
+        Ok(rows
+            .into_iter()
+            .map(|(app, Json(label))| (app, label))
+            .collect())
+    }
+
+    async fn set_app_rule(
+        &self,
+        user_id: UserId,
+        app_id: &str,
+        label: Option<ActivityLabel>,
+    ) -> Result<(), AnalyticsError> {
+        let result = if let Some(label) = label {
+            sqlx::query(
+                "INSERT INTO activity_app_rules (user_id, app_id, label)
+                 VALUES ($1, $2, $3::jsonb #>> '{}')
+                 ON CONFLICT (user_id, app_id) DO UPDATE SET label = EXCLUDED.label",
+            )
+            .bind(user_id.0)
+            .bind(app_id)
+            .bind(Json(label))
+            .execute(&self.0)
+            .await
+        } else {
+            sqlx::query("DELETE FROM activity_app_rules WHERE user_id = $1 AND app_id = $2")
+                .bind(user_id.0)
+                .bind(app_id)
+                .execute(&self.0)
+                .await
+        };
+        result
+            .map(|_| ())
+            .map_err(|err| AnalyticsError::Source(err.to_string()))
+    }
+
+    async fn tab_corrections(&self, user_id: UserId) -> Result<Vec<TabCorrection>, AnalyticsError> {
+        let rows = sqlx::query_as::<_, (uuid::Uuid, uuid::Uuid, Json<ActivityLabel>, Json<Vec<i16>>)>(
+            "SELECT c.device_id, c.event_id, to_jsonb(c.label),
+                    CASE WHEN row_number() OVER (ORDER BY c.updated_at DESC, c.event_id, c.device_id) <= 128
+                         THEN coalesce(e.payload #> '{kind,Observation,ActiveBrowserTabChanged,embedding_gemma_2}',
+                                       e.payload #> '{kind,Observation,ActiveBrowserTabTitleChanged,embedding_gemma_2}',
+                                       e.payload #> '{kind,Observation,FocusedApplicationChanged,embedding_gemma_2}',
+                                       '[]'::jsonb)
+                         ELSE '[]'::jsonb END
+             FROM tab_corrections c JOIN events e ON e.device_id = c.device_id AND e.id = c.event_id
+             WHERE c.user_id = $1
+             ORDER BY c.updated_at DESC, c.event_id, c.device_id",
+        )
+        .bind(user_id.0)
+        .fetch_all(&self.0)
+        .await
+        .map_err(|err| AnalyticsError::Source(err.to_string()))?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(device_id, event_id, Json(label), Json(embedding))| TabCorrection {
+                    observation: TabObservation {
+                        device_id: DeviceId(device_id),
+                        event_id: EventId(event_id),
+                    },
+                    label,
+                    embedding,
+                },
+            )
+            .collect())
+    }
+
+    async fn set_tab_correction(
+        &self,
+        user_id: UserId,
+        observation: TabObservation,
+        label: Option<ActivityLabel>,
+    ) -> Result<bool, AnalyticsError> {
+        if let Some(label) = label {
+            let result = sqlx::query(
+                "INSERT INTO tab_corrections (user_id, device_id, event_id, label)
+                 SELECT user_id, device_id, id, $4::jsonb #>> '{}'
+                 FROM events WHERE user_id = $1 AND device_id = $2 AND id = $3
+                 AND ((payload->'kind'->'Observation') ?| ARRAY['ActiveBrowserTabChanged', 'ActiveBrowserTabTitleChanged', 'FocusedApplicationChanged'])
+                 ON CONFLICT (user_id, device_id, event_id) DO UPDATE
+                 SET label = EXCLUDED.label, updated_at = CURRENT_TIMESTAMP",
+            )
+            .bind(user_id.0).bind(observation.device_id.0).bind(observation.event_id.0).bind(Json(label))
+            .execute(&self.0).await.map_err(|err| AnalyticsError::Source(err.to_string()))?;
+            return Ok(result.rows_affected() == 1);
+        }
+        sqlx::query(
+            "DELETE FROM tab_corrections WHERE user_id = $1 AND device_id = $2 AND event_id = $3",
+        )
+        .bind(user_id.0)
+        .bind(observation.device_id.0)
+        .bind(observation.event_id.0)
+        .execute(&self.0)
+        .await
+        .map_err(|err| AnalyticsError::Source(err.to_string()))?;
+        Ok(true)
+    }
+
     async fn fetch_stream(
         &self,
         user_id: UserId,
@@ -467,7 +582,7 @@ impl crate::analytics::TelemetrySource for PostgresTelemetrySource {
             "SELECT payload FROM events \
              WHERE user_id = $1 \
                AND occurred_at < $2 \
-               AND NOT (payload->'kind' ? 'AdapterStatus') \
+               AND NOT (payload->'kind' ?| ARRAY['AdapterStatus', 'Heartbeat', 'SensorHeartbeat']) \
                AND NOT (payload->'kind'->'Observation' ? 'MouseKeyboardActivitySummary') \
                AND NOT (payload->'kind'->'Observation' ? 'MouseMoved') \
                AND NOT (payload->'kind'->'Observation' ? 'MouseClicked') \
@@ -485,6 +600,19 @@ impl crate::analytics::TelemetrySource for PostgresTelemetrySource {
         .collect();
 
         preceding.reverse();
+
+        let preceding_heartbeats: Vec<Json<Event>> = sqlx::query_scalar(
+            "SELECT payload FROM events
+             WHERE user_id = $1 AND occurred_at > $2 AND occurred_at < $3
+             AND (payload->'kind' ?| ARRAY['Heartbeat', 'SensorHeartbeat'])",
+        )
+        .bind(user_id.0)
+        .bind(start - crate::analytics::HEARTBEAT_TIMEOUT)
+        .bind(start)
+        .fetch_all(&self.0)
+        .await
+        .map_err(map_db_err)?;
+        preceding.extend(preceding_heartbeats.into_iter().map(|Json(event)| event));
 
         // 2. Загружаем все события внутри целевого окна [start, end]
         let in_range: Vec<Event> = sqlx::query_scalar::<_, Json<Event>>(
@@ -579,39 +707,63 @@ fn map_event_to_telemetry(event: Event) -> Option<crate::analytics::TelemetryEve
     use crate::analytics::{InputBucket, TelemetryEvent, TelemetryKind};
 
     let kind = match event.kind {
-        EventKind::CollectorStarted | EventKind::Heartbeat => {
-            TelemetryKind::SessionBoundary { active: true }
-        }
+        EventKind::Heartbeat | EventKind::SensorHeartbeat { .. } => TelemetryKind::Heartbeat,
+        EventKind::CollectorStarted => TelemetryKind::SessionBoundary { active: true },
         EventKind::CollectorStopped => TelemetryKind::SessionBoundary { active: false },
         EventKind::Observation(obs) => match obs {
             ObservationKind::IdleChanged { idle } => TelemetryKind::IdleState { is_idle: idle },
             ObservationKind::SystemSleepChanged { sleeping } => {
                 TelemetryKind::SessionBoundary { active: !sleeping }
             }
-            ObservationKind::FocusedApplicationChanged { app_id, title } => {
-                TelemetryKind::WindowFocus { app_id, title }
-            }
+            ObservationKind::FocusedApplicationChanged {
+                app_id,
+                title,
+                embedding_gemma_2,
+            } => TelemetryKind::WindowFocus {
+                observation: Some(TabObservation {
+                    device_id: event.device_id,
+                    event_id: event.id,
+                }),
+                embedding_gemma_2: embedding_gemma_2.into(),
+                app_id,
+                title,
+            },
             ObservationKind::ActiveBrowserTabChanged {
                 source_id,
                 window_id,
                 tab_id,
                 title,
+                domain,
+                embedding_gemma_2,
             }
             | ObservationKind::ActiveBrowserTabTitleChanged {
                 source_id,
                 window_id,
                 tab_id,
                 title,
+                domain,
+                embedding_gemma_2,
             } => TelemetryKind::BrowserTab {
+                observation: TabObservation {
+                    device_id: event.device_id,
+                    event_id: event.id,
+                },
                 source_id,
                 window_id,
                 tab_id,
                 title,
-                domain: None,
+                domain,
+                embedding_gemma_2: embedding_gemma_2.into(),
             },
             ObservationKind::BrowserWindowFocusChanged {
-                source_id, focused, ..
-            } => TelemetryKind::BrowserFocus { source_id, focused },
+                source_id,
+                window_id,
+                focused,
+            } => TelemetryKind::BrowserFocus {
+                source_id,
+                window_id,
+                focused,
+            },
             ObservationKind::MouseKeyboardActivitySummary {
                 keypress_count,
                 mouse_click_count,

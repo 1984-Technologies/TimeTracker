@@ -295,6 +295,8 @@ mod tests {
                 app_id: "org.mozilla.firefox".to_owned(),
                 window_title: None,
                 browser_domain: None,
+                tab_observation: None,
+                embedding_gemma_2: Default::default(),
                 browser_title: None,
                 browser_window_id: Some(1),
                 browser_tab_id: Some(tab_id),

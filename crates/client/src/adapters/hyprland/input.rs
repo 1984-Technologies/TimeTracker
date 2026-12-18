@@ -197,19 +197,28 @@ impl MouseMoveAdapter {
         shutdown: &mut watch::Receiver<bool>,
     ) -> Result<(), ClientError> {
         let mut previous = None;
+        let mut missed_sample = false;
         // Device deltas cannot account for cursor clipping, scaling, or compositor warps.
         let mut ticker = tokio::time::interval(Duration::from_secs_f64(1.0 / 60.0));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            let position = tokio::select! {
+            let result = tokio::select! {
                 biased;
                 _ = stopped(shutdown) => return Ok(()),
                 _ = output.closed() => return Ok(()),
                 result = async {
                     ticker.tick().await;
                     cursor_position(directory).await
-                } => result?,
+                } => result,
             };
+            let position = match result {
+                Err(error) if !missed_sample && error.is::<tokio::time::error::Elapsed>() => {
+                    missed_sample = true;
+                    continue;
+                }
+                result => result?,
+            };
+            missed_sample = false;
             if previous.is_none()
                 && !send(output, shutdown, status(self, AdapterStatus::Available)).await
             {
@@ -277,7 +286,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn cursor_starts_at_compositor_position_and_stops_changing_at_screen_edge() {
+    async fn cursor_recovers_from_stalled_request_and_deduplicates_positions() {
         use tokio::{
             io::{AsyncReadExt, AsyncWriteExt},
             net::UnixListener,
@@ -287,23 +296,30 @@ mod tests {
         std::fs::create_dir(&directory).unwrap();
         let listener = UnixListener::bind(directory.join(".socket.sock")).unwrap();
         let server = tokio::spawn(async move {
-            for (x, y) in [
-                (463, 714),
-                (0, 714),
-                (0, 714),
-                (0, 714),
-                (900, 500),
-                (900, 500),
-                (-100, 400), // A monitor may legitimately be left of the desktop origin.
+            let mut stalled_socket = None;
+            for position in [
+                Some((463, 714)),
+                None, // A stalled compositor request must leave the collector running.
+                Some((0, 714)),
+                Some((0, 714)),
+                Some((0, 714)),
+                Some((900, 500)),
+                Some((900, 500)),
+                Some((-100, 400)), // A monitor may legitimately be left of the desktop origin.
             ] {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut command = [0; 11];
                 socket.read_exact(&mut command).await.unwrap();
                 assert_eq!(&command, b"j/cursorpos");
-                socket
-                    .write_all(format!(r#"{{"x":{x},"y":{y}}}"#).as_bytes())
-                    .await
-                    .unwrap();
+                if let Some((x, y)) = position {
+                    drop(stalled_socket.take());
+                    socket
+                        .write_all(format!(r#"{{"x":{x},"y":{y}}}"#).as_bytes())
+                        .await
+                        .unwrap();
+                } else {
+                    stalled_socket = Some(socket);
+                }
             }
             std::future::pending::<()>().await;
         });
@@ -324,7 +340,7 @@ mod tests {
             })
         ));
         for (x, y) in [(463, 714), (0, 714), (900, 500), (-100, 400)] {
-            let event = tokio::time::timeout(Duration::from_secs(2), events.recv())
+            let event = tokio::time::timeout(Duration::from_secs(4), events.recv())
                 .await
                 .unwrap()
                 .unwrap();

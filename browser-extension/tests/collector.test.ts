@@ -121,3 +121,22 @@ test("a current snapshot invalidates tab lookups started before authentication",
   assert.equal(f.events.length, count);
   assert.ok(f.events.some(({ event }) => event.kind === "active_tab_changed" && event.title === "Current"));
 });
+
+test("sends hostnames on navigation and clears them for browser pages", async () => {
+  const f = fixture();
+  f.titles(false);
+  const tab = { id: 4, windowId: 1, active: true, title: "Private title" };
+  f.setWindows([{ id: 1, focused: true, tabs: [{ ...tab, url: "https://docs.rs:443/path?token=private" }] }]);
+  await f.collector.snapshot();
+  assert.deepEqual(f.events[0]?.event, {
+    kind: "active_tab_changed", window_id: 1, tab_id: 4, domain: "docs.rs",
+  });
+  f.api.tabs.onUpdated.emit(4, { url: "https://github.com/owner/repo" }, tab);
+  assert.deepEqual(f.events.at(-1)?.event, {
+    kind: "active_tab_title_changed", window_id: 1, tab_id: 4, domain: "github.com",
+  });
+  f.api.tabs.onUpdated.emit(4, { url: "about:blank" }, tab);
+  assert.deepEqual(f.events.at(-1)?.event, {
+    kind: "active_tab_title_changed", window_id: 1, tab_id: 4,
+  });
+});

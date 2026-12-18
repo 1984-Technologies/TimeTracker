@@ -8,7 +8,9 @@ export type ObservationType =
   | "FocusedApplication"
   | "Keyboard"
   | "MouseClick"
-  | "MouseMove";
+  | "MouseMove"
+  | "BrowserActivity"
+  | "MouseKeyboardActivity";
 
 export type AdapterStatus =
   | "Available"
@@ -18,6 +20,7 @@ export type UserActionKind =
   | "CollectorStarted"
   | "CollectorStopped"
   | "Heartbeat"
+  | { SensorHeartbeat: { observation_type: ObservationType } }
   | { IdleChanged: { idle: boolean } }
   | {
       FocusedApplicationChanged: {
@@ -56,6 +59,40 @@ export interface DetectorVerdict {
 export interface ProjectBreakdown {
     project: string;
     duration_ms: number;
+}
+
+export type ClassifierMode = "embeddings" | "rules";
+
+export type ActivityLabel = "deep_work" | "communication" | "distraction" | "uncategorized" | "idle";
+
+export type TabLabel = Exclude<ActivityLabel, "idle">;
+export interface TabObservation {
+  device_id: string;
+  event_id: string;
+}
+
+export interface ActivityInterval {
+  start: string;
+  end: string;
+  app: string | null;
+  project: string | null;
+  label: ActivityLabel;
+  is_idle?: boolean;
+  rule_label?: ActivityLabel;
+  embedding_label?: TabLabel | null;
+  tab_observation?: TabObservation;
+  tab_title?: string;
+  tab_domain?: string;
+  corrected_label?: TabLabel;
+  app_rule_label?: TabLabel;
+}
+
+export interface InputSample {
+  end: string;
+  duration_ms: number;
+  keys: number;
+  clicks: number;
+  moves: number;
 }
 
 export interface DistributionPoint {
@@ -128,6 +165,8 @@ export interface KinematicDistributions {
 }
 
 export interface AnalyticsReport {
+    input_samples?: InputSample[];
+    intervals: ActivityInterval[];
     total_tracked_ms: number;
     active_work_ms: number;
     idle_time_ms: number;
@@ -140,10 +179,10 @@ export interface AnalyticsReport {
     longest_deep_work_streak_ms: number;
     projects: ProjectBreakdown[];
     overall_human_confidence: number | null;
-    verdicts: DetectorVerdict[];
     project_distributions: ProjectTimeDistribution[];
     task_distributions: TaskTimeDistribution[];
     confidence_timeline: ConfidenceTimelinePoint[];
     human_confidence_distribution: HumanConfidenceDistribution | null;
     kinematic_distributions: KinematicDistributions | null;
+    verdicts: DetectorVerdict[];
 }

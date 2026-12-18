@@ -1,4 +1,6 @@
 pub mod adapters;
+mod embedding;
+mod embedding_runtime;
 pub mod event_service;
 pub mod identity;
 pub mod queue;

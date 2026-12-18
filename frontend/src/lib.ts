@@ -21,6 +21,9 @@ export function presentActionKind(kind: UserActionKind): KindPresentation {
   if (kind === "Heartbeat") {
     return { label: "Heartbeat", detail: "Collector is healthy", tone: "slate" };
   }
+  if ("SensorHeartbeat" in kind) {
+    return { label: "Sensor heartbeat", detail: kind.SensorHeartbeat.observation_type, tone: "slate" };
+  }
   if ("IdleChanged" in kind) {
     return {
       label: kind.IdleChanged.idle ? "Idle" : "Active",

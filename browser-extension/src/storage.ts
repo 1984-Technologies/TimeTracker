@@ -30,6 +30,7 @@ export async function loadSettings(api: ExtensionApi): Promise<Settings> {
     token,
     port,
     collectTitles: stored?.collectTitles === true,
+    embeddings: stored?.embeddings === true,
     revision: typeof stored?.revision === "string" ? stored.revision : crypto.randomUUID(),
   };
 }

@@ -3,8 +3,6 @@ import {
   AppWindow,
   Globe,
   Keyboard,
-  MousePointer2,
-  MousePointerClick,
   type LucideIcon,
 } from "lucide-react";
 import { useId } from "react";
@@ -15,16 +13,15 @@ import type { UserAction } from "../types";
 const sensorPresentation: Record<string, { label: string; icon: LucideIcon }> = {
   Idle: { label: "Idle detection", icon: Activity },
   FocusedApplication: { label: "Focused application", icon: AppWindow },
-  Keyboard: { label: "Keyboard", icon: Keyboard },
-  MouseClick: { label: "Mouse clicks", icon: MousePointerClick },
-  MouseMove: { label: "Mouse movement", icon: MousePointer2 },
   BrowserActivity: { label: "Browser activity", icon: Globe },
   MouseKeyboardActivity: { label: "Mouse and keyboard activity", icon: Keyboard },
 };
 
-export function SensorStatusGrid({ actions, compact = false }: { actions: UserAction[]; compact?: boolean }) {
+export function SensorStatusGrid({ actions, compact = false, now }: { actions: UserAction[]; compact?: boolean; now?: number }) {
   const id = useId();
-  const sensors = deriveSensorStatuses(actions);
+  const sensors = deriveSensorStatuses(actions, now).filter(({ observationType }) =>
+    observationType !== "Keyboard" && observationType !== "MouseClick" && observationType !== "MouseMove",
+  );
 
   return (
     <section aria-label="Sensor health" className={compact ? "relative ml-auto shrink-0" : "relative z-20 mb-4 flex min-h-16 flex-col gap-3 border-t border-black/10 px-4 py-3 sm:flex-row sm:items-center"}>
@@ -86,9 +83,6 @@ export function SensorStatusGrid({ actions, compact = false }: { actions: UserAc
                     >
                       {sensor.available ? "Online" : "Offline"}
                     </span>
-                  </span>
-                  <span className="mt-2 block font-mono text-[10px] text-slate-300">
-                    {sensor.adapterId}
                   </span>
                   {sensor.reason && (
                     <span className="mt-2 block text-xs leading-5 text-red-200">{sensor.reason}</span>

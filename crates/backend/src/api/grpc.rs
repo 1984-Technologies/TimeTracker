@@ -81,12 +81,16 @@ fn convert_proto_event(
         event_message::Kind::CollectorStarted(_) => EventKind::CollectorStarted,
         event_message::Kind::CollectorStopped(_) => EventKind::CollectorStopped,
         event_message::Kind::Heartbeat(_) => EventKind::Heartbeat,
+        event_message::Kind::SensorHeartbeat(value) => EventKind::SensorHeartbeat {
+            observation_type: convert_observation_type(value)?,
+        },
         event_message::Kind::IdleChanged(idle) => {
             EventKind::Observation(ObservationKind::IdleChanged { idle })
         }
         event_message::Kind::FocusedApplicationChanged(app) => {
             // An empty app ID represents no focused window.
             EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: convert_tab_embedding(app.embedding_gemma_2)?,
                 app_id: app.app_id,
                 title: app.title,
             })
@@ -129,6 +133,11 @@ fn convert_proto_event(
                 window_id: changed.window_id,
                 tab_id: changed.tab_id,
                 title: changed.title,
+                domain: changed
+                    .domain
+                    .as_deref()
+                    .and_then(timetracker_model::normalize_browser_domain),
+                embedding_gemma_2: convert_tab_embedding(changed.embedding_gemma_2)?,
             })
         }
         event_message::Kind::ActiveBrowserTabTitleChanged(changed) => {
@@ -138,6 +147,11 @@ fn convert_proto_event(
                 window_id: changed.window_id,
                 tab_id: changed.tab_id,
                 title: changed.title,
+                domain: changed
+                    .domain
+                    .as_deref()
+                    .and_then(timetracker_model::normalize_browser_domain),
+                embedding_gemma_2: convert_tab_embedding(changed.embedding_gemma_2)?,
             })
         }
         event_message::Kind::BrowserWindowFocusChanged(changed) => {
@@ -178,6 +192,26 @@ fn convert_proto_event(
     })
 }
 
+fn convert_tab_embedding(wire: Vec<i32>) -> Result<Vec<i16>, Status> {
+    if wire.is_empty() {
+        return Ok(Vec::new());
+    }
+    if wire.len() != timetracker_model::EMBEDDING_GEMMA_2_DIMENSIONS {
+        return Err(Status::invalid_argument(
+            "Wrong EmbeddingGemma 2 vector dimension",
+        ));
+    }
+    let vector: Vec<i16> = wire
+        .into_iter()
+        .map(i16::try_from)
+        .collect::<Result<_, _>>()
+        .map_err(|_| Status::invalid_argument("EmbeddingGemma 2 sample is out of range"))?;
+    if vector.iter().all(|sample| *sample == 0) {
+        return Err(Status::invalid_argument("EmbeddingGemma 2 vector is zero"));
+    }
+    Ok(vector)
+}
+
 fn require_source_id(source_id: &str, field_name: &str) -> Result<(), Status> {
     if source_id.trim().is_empty() {
         return Err(Status::invalid_argument(format!(
@@ -187,19 +221,12 @@ fn require_source_id(source_id: &str, field_name: &str) -> Result<(), Status> {
     Ok(())
 }
 
-fn convert_adapter_status(msg: AdapterStatusMessage) -> Result<EventKind, Status> {
-    if msg.adapter_id.trim().is_empty() {
-        return Err(Status::invalid_argument("adapter_id cannot be empty"));
-    }
-
-    let obs_type_proto = ObservationTypeProto::try_from(msg.observation_type).map_err(|_| {
-        Status::invalid_argument(format!(
-            "Unknown observation_type value: {}",
-            msg.observation_type
-        ))
+fn convert_observation_type(value: i32) -> Result<ObservationType, Status> {
+    let obs_type_proto = ObservationTypeProto::try_from(value).map_err(|_| {
+        Status::invalid_argument(format!("Unknown observation_type value: {}", value))
     })?;
 
-    let observation_type = match obs_type_proto {
+    Ok(match obs_type_proto {
         ObservationTypeProto::ObservationTypeUnspecified => {
             return Err(Status::invalid_argument(
                 "observation_type must be specified",
@@ -212,8 +239,15 @@ fn convert_adapter_status(msg: AdapterStatusMessage) -> Result<EventKind, Status
         ObservationTypeProto::MouseMove => ObservationType::MouseMove,
         ObservationTypeProto::BrowserActivity => ObservationType::BrowserActivity,
         ObservationTypeProto::MouseKeyboardActivity => ObservationType::MouseKeyboardActivity,
-    };
+    })
+}
 
+fn convert_adapter_status(msg: AdapterStatusMessage) -> Result<EventKind, Status> {
+    if msg.adapter_id.trim().is_empty() {
+        return Err(Status::invalid_argument("adapter_id cannot be empty"));
+    }
+
+    let observation_type = convert_observation_type(msg.observation_type)?;
     let status = match msg.status {
         Some(adapter_status_message::Status::Available(true)) => AdapterStatus::Available,
         Some(adapter_status_message::Status::Available(false)) => {
@@ -459,6 +493,7 @@ mod tests {
         let mut event = valid_proto_event(event_uuid, device_uuid);
         event.kind = Some(event_message::Kind::FocusedApplicationChanged(
             proto::FocusedApplicationChangedMessage {
+                embedding_gemma_2: vec![],
                 app_id: String::new(),
                 title: None,
             },
@@ -468,6 +503,7 @@ mod tests {
         assert_eq!(
             converted.kind,
             EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![],
                 app_id: String::new(),
                 title: None,
             })
@@ -515,6 +551,42 @@ mod tests {
 
         let err = server.upload_events(req).await.unwrap_err();
         assert_eq!(err.code(), Code::Unauthenticated);
+    }
+
+    #[test]
+    fn validates_tab_embedding_shape() {
+        let mut vector = vec![0; timetracker_model::EMBEDDING_GEMMA_2_DIMENSIONS];
+        assert!(convert_tab_embedding(vector.clone()).is_err());
+        vector[1] = 123;
+        assert_eq!(convert_tab_embedding(vector.clone()).unwrap()[1], 123);
+        vector[1] = 40_000;
+        assert!(convert_tab_embedding(vector).is_err());
+        assert!(convert_tab_embedding(vec![1]).is_err());
+        assert!(convert_tab_embedding(Vec::new()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn converts_sensor_heartbeats_by_output_type() {
+        let device = Uuid::new_v4();
+        let mut event = valid_proto_event(Uuid::new_v4(), device);
+        event.kind = Some(event_message::Kind::SensorHeartbeat(
+            ObservationTypeProto::Idle.into(),
+        ));
+        assert_eq!(
+            convert_proto_event(event.clone(), DeviceId(device))
+                .unwrap()
+                .kind,
+            EventKind::SensorHeartbeat {
+                observation_type: ObservationType::Idle
+            },
+        );
+        event.kind = Some(event_message::Kind::SensorHeartbeat(0));
+        assert_eq!(
+            convert_proto_event(event, DeviceId(device))
+                .unwrap_err()
+                .code(),
+            Code::InvalidArgument
+        );
     }
 
     #[test]

@@ -176,11 +176,20 @@ const actionsByUser: Record<string, UserAction[]> = {
   ],
 };
 
+const allowedDashboardOrigins = ["http://localhost:5173", "http://127.0.0.1:5173"];
+const mockCookieName = "timetracker_mock_admin";
+
+function requireDashboardOrigin(request: IncomingMessage) {
+  if (!request.headers.origin || !allowedDashboardOrigins.includes(request.headers.origin)) {
+    fail(403, "Invalid dashboard origin");
+  }
+}
+
 function sendJson(response: ServerResponse, status: number, body: unknown): void {
   response.writeHead(status, {
     "Access-Control-Allow-Headers": "Content-Type, Accept, Authorization",
     "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",
-    "Access-Control-Allow-Origin": "*",
+    "Cache-Control": "no-store",
     "Content-Type": "application/json; charset=utf-8",
   });
   response.end(JSON.stringify(body));
@@ -232,7 +241,14 @@ function issue(sub: string, kind: "admin" | "device") {
   return { access_token: `${message}.${createHmac("sha256", key).update(message).digest("base64url")}`, token_type: "Bearer", expires_in: ttl };
 }
 function authenticate(request: IncomingMessage) {
-  const [head, body, signature] = (request.headers.authorization?.replace(/^Bearer /, "") ?? "").split(".");
+  const authorization = request.headers.authorization;
+  const token = authorization
+    ? authorization.startsWith("Bearer ") ? authorization.slice(7) : ""
+    : (request.headers.cookie ?? "").split(";")
+      .map((part) => part.trim()).find((part) => part.startsWith(`${mockCookieName}=`))
+      ?.slice(mockCookieName.length + 1) ?? "";
+  if (token && !authorization && request.method !== "GET") requireDashboardOrigin(request);
+  const [head, body, signature] = token.split(".");
   const expected = createHmac("sha256", key).update(`${head}.${body}`).digest("base64url");
   if (!signature || signature.length !== expected.length || !timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) fail(401, "Invalid credentials or token");
   const claims = JSON.parse(Buffer.from(body, "base64url").toString()) as { sub: string; kind: string; exp: number };
@@ -240,7 +256,7 @@ function authenticate(request: IncomingMessage) {
   if (claims.kind !== "admin") fail(403, "Administrator token required");
   const admin = admins.find((admin) => admin.id === claims.sub);
   if (!admin) fail(401, "Unknown administrator");
-  return admin;
+  return { ...admin, expires_in: Math.max(1, claims.exp - Math.floor(Date.now() / 1000)) };
 }
 async function readBody(request: IncomingMessage): Promise<Record<string, string>> {
   let text = "";
@@ -259,14 +275,29 @@ function deviceCheck(data: Record<string, string>) {
   return device;
 }
 const server = createServer((request, response) => { void (async () => {
+  const origin = request.headers.origin;
+  if (origin && allowedDashboardOrigins.includes(origin)) {
+    response.setHeader("Access-Control-Allow-Origin", origin);
+    response.setHeader("Access-Control-Allow-Credentials", "true");
+    response.setHeader("Vary", "Origin");
+  }
   const send = (status: number, value: unknown) => sendJson(response, status, value);
   if (request.method === "OPTIONS") { send(204, null); return; }
   const url = new URL(request.url ?? "/", `http://localhost:${port}`), path = url.pathname, method = request.method;
   if (path === "/health") { send(200, { ok: true }); return; }
-  if (method === "POST" && path === "/api/auth/login") {
+  if (method === "POST" && path === "/api/auth/logout") {
+    requireDashboardOrigin(request);
+    response.setHeader("Set-Cookie", `${mockCookieName}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax`);
+    send(204, null); return;
+  }
+  if (method === "POST" && ["/api/auth/login", "/api/auth/session"].includes(path)) {
+    if (path === "/api/auth/session") requireDashboardOrigin(request);
     const data = await readBody(request), admin = admins.find((admin) => admin.username === data.username && admin.password === data.password);
     if (!admin) fail(401, "Invalid credentials");
-    send(200, issue(admin.id, "admin")); return;
+    const session = issue(admin.id, "admin");
+    if (path === "/api/auth/login") { send(200, session); return; }
+    response.setHeader("Set-Cookie", `${mockCookieName}=${session.access_token}; Max-Age=${session.expires_in}; Path=/; HttpOnly; SameSite=Lax`);
+    send(200, { expires_in: session.expires_in }); return;
   }
   if (method === "POST" && ["/api/devices/register", "/api/devices/login"].includes(path)) {
     const data = await readBody(request), device = deviceCheck(data);
@@ -275,6 +306,7 @@ const server = createServer((request, response) => { void (async () => {
     return;
   }
   const principal = authenticate(request);
+  if (path === "/api/auth/session" && method === "GET") { send(200, { expires_in: principal.expires_in }); return; }
   if (path === "/api/auth/me" && method === "GET") { send(200, { id: principal.id, username: principal.username }); return; }
   if (path === "/api/admins") {
     if (method === "GET") send(200, admins.map(({ id, username }) => ({ id, username })));

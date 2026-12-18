@@ -9,6 +9,7 @@ export type BrowserEvent =
       window_id: number;
       tab_id: number;
       title?: string;
+      domain?: string;
     }
   | { kind: "window_focus_changed"; window_id: number; focused: true }
   | { kind: "window_focus_changed"; window_id: null; focused: false };
@@ -17,8 +18,11 @@ export interface Settings {
   token?: string;
   port: number;
   collectTitles: boolean;
+  embeddings?: boolean;
   revision: string;
 }
+
+export type EmbeddingState = "disabled" | "waiting" | "unsupported" | "preparing" | "ready" | "error";
 
 export type ConnectionState =
   | "not_paired"

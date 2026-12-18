@@ -1,8 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { changePassword, createAdmin, currentAdmin, getAdmins } from "../api";
+import { changePassword, createAdmin, currentAdmin, getAdmins, logout } from "../api";
 import { ErrorState } from "../components/Feedback";
-import { clearSession } from "../session";
 
 export function AdminsPage() {
   const cache = useQueryClient();
@@ -13,7 +12,7 @@ export function AdminsPage() {
   async function submit(event: FormEvent<HTMLFormElement>, id?: string) {
     event.preventDefault(); const form = event.currentTarget; const values = new FormData(form); setBusy(true); setMessage("");
     try {
-      if (id) { await changePassword(id, String(values.get("password"))); if (id === me.data?.id) { clearSession(); return; } }
+      if (id) { await changePassword(id, String(values.get("password"))); if (id === me.data?.id) { await logout(); return; } }
       else await createAdmin(String(values.get("username")), String(values.get("password")));
       form.reset(); await cache.invalidateQueries({ queryKey: ["admins"] }); setMessage(id ? "Password changed." : "Administrator created.");
     } catch (error) { setMessage((error as Error).message); }

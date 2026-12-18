@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
 import type { ObservationType, UserAction } from "../src/types";
 
-test("sensor grid renders all backend sensor types and falls back for newer types", async (test) => {
+test("sensor grid shows combined input, hides its child adapters, and falls back for newer types", async (test) => {
   const vite = await createServer({
     root: resolve(import.meta.dirname, ".."), logLevel: "silent",
     optimizeDeps: { noDiscovery: true },
@@ -30,7 +30,10 @@ test("sensor grid renders all backend sensor types and falls back for newer type
     kind: { AdapterStatus: { adapter_id: "new-adapter", observation_type: "FutureSensor", status: { Unavailable: { reason: "Waiting for input" } } } },
   } as unknown as UserAction);
   const html = renderToStaticMarkup(createElement(SensorStatusGrid, { actions }));
-  for (const [, label] of types) assert(html.includes(`aria-label="${label}: online"`), label);
+  for (const [type, label] of types) {
+    const childAdapter = ["Keyboard", "MouseClick", "MouseMove"].includes(type);
+    assert.equal(html.includes(`aria-label="${label}: online"`), !childAdapter, label);
+  }
   assert(html.includes('aria-label="FutureSensor: offline"'));
   assert(html.includes("Waiting for input"));
 
@@ -47,6 +50,7 @@ test("sensor grid renders all backend sensor types and falls back for newer type
   assert(rows.includes('aria-label="Idle detection: online"'));
   assert(rows.includes('aria-label="Idle detection: offline"'));
   assert(!rows.includes("Latest reported state"));
+  assert.doesNotMatch(rows, /aria-label="(?:Keyboard|Mouse clicks|Mouse movement):/);
   const tooltipIds = [...rows.matchAll(/id="([^"]+)" role="tooltip"/g)].map(match => match[1]);
   assert(tooltipIds.length > 0);
   assert.equal(new Set(tooltipIds).size, tooltipIds.length);

@@ -1,13 +1,23 @@
-use std::time::Duration;
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use time::OffsetDateTime;
+use time::{Duration as TimeDuration, OffsetDateTime};
 
 use super::{
     model::{
-        ActivityCategory, ActivitySegment, InputBucket, TelemetryEvent, TelemetryKind, WorkContext,
+        ActivityCategory, ActivitySegment, InputBucket, TabObservation, TelemetryEvent,
+        TelemetryKind, WorkContext,
     },
     ports::ActivityClassifier,
 };
+
+#[derive(Clone, Debug)]
+struct BrowserTab {
+    tab_id: i64,
+    observation: TabObservation,
+    title: Option<String>,
+    domain: Option<String>,
+    embedding_gemma_2: Arc<[i16]>,
+}
 
 #[derive(Clone, Debug, Default)]
 struct TrackerState {
@@ -15,16 +25,16 @@ struct TrackerState {
     is_idle: bool,
     window_app_id: Option<String>,
     window_title: Option<String>,
-    browser_domain: Option<String>,
-    browser_title: Option<String>,
-    browser_window_id: Option<i64>,
-    browser_tab_id: Option<i64>,
-    browser_focused: bool,
+    window_observation: Option<TabObservation>,
+    window_embedding: Arc<[i16]>,
+    browser_tabs: HashMap<(String, i64), BrowserTab>,
+    focused_browser: Option<(String, i64)>,
 }
 
 impl TrackerState {
     fn apply(&mut self, kind: &TelemetryKind) {
         match kind {
+            TelemetryKind::Heartbeat => {}
             TelemetryKind::SessionBoundary { active } => {
                 self.session_active = *active;
                 if !active {
@@ -35,40 +45,55 @@ impl TrackerState {
                 self.session_active = true;
                 self.is_idle = *is_idle;
             }
-            TelemetryKind::WindowFocus { app_id, title } => {
+            TelemetryKind::WindowFocus {
+                app_id,
+                title,
+                observation,
+                embedding_gemma_2,
+            } => {
                 self.session_active = true;
-                self.browser_focused = is_browser_app(app_id);
                 self.window_app_id = Some(app_id.clone());
                 self.window_title = title.clone();
+                self.window_observation = *observation;
+                self.window_embedding = Arc::clone(embedding_gemma_2);
             }
             TelemetryKind::BrowserTab {
+                observation,
+                source_id,
                 window_id,
                 tab_id,
                 title,
                 domain,
+                embedding_gemma_2,
                 ..
             } => {
                 self.session_active = true;
-                self.browser_focused = true;
-                let tab_changed = self.browser_window_id != Some(*window_id)
-                    || self.browser_tab_id != Some(*tab_id);
-                self.browser_window_id = Some(*window_id);
-                self.browser_tab_id = Some(*tab_id);
-                if tab_changed {
-                    self.browser_title = title.clone();
-                    self.browser_domain = domain.clone();
-                } else {
-                    if title.is_some() {
-                        self.browser_title = title.clone();
-                    }
-                    if domain.is_some() {
-                        self.browser_domain = domain.clone();
-                    }
-                }
+                self.browser_tabs.insert(
+                    (source_id.clone(), *window_id),
+                    BrowserTab {
+                        tab_id: *tab_id,
+                        observation: *observation,
+                        title: title.clone(),
+                        domain: domain.clone(),
+                        embedding_gemma_2: Arc::clone(embedding_gemma_2),
+                    },
+                );
             }
-            TelemetryKind::BrowserFocus { focused, .. } => {
+            TelemetryKind::BrowserFocus {
+                source_id,
+                window_id,
+                focused,
+            } => {
                 self.session_active = true;
-                self.browser_focused = *focused;
+                if *focused {
+                    self.focused_browser = window_id.map(|id| (source_id.clone(), id));
+                } else if self
+                    .focused_browser
+                    .as_ref()
+                    .is_some_and(|(source, _)| source == source_id)
+                {
+                    self.focused_browser = None;
+                }
             }
             TelemetryKind::InputSummary(_) => {
                 self.session_active = true;
@@ -77,39 +102,33 @@ impl TrackerState {
     }
 
     fn current_context(&self) -> Option<WorkContext> {
-        let app_id = self.window_app_id.clone().or_else(|| {
-            if self.browser_focused {
-                Some("browser".to_owned())
-            } else {
-                None
-            }
-        })?;
+        let app_id = self
+            .window_app_id
+            .clone()
+            .or_else(|| self.focused_browser.as_ref().map(|_| "browser".to_owned()))?;
 
-        let attach_browser = self.browser_focused || is_browser_app(&app_id);
+        let tab = if is_browser_app(&app_id) || app_id == "browser" {
+            self.focused_browser
+                .as_ref()
+                .and_then(|window| self.browser_tabs.get(window))
+        } else {
+            None
+        };
 
+        if app_id.is_empty() {
+            return None;
+        }
         Some(WorkContext {
             app_id,
             window_title: self.window_title.clone(),
-            browser_domain: if attach_browser {
-                self.browser_domain.clone()
-            } else {
-                None
-            },
-            browser_title: if attach_browser {
-                self.browser_title.clone()
-            } else {
-                None
-            },
-            browser_window_id: if attach_browser {
-                self.browser_window_id
-            } else {
-                None
-            },
-            browser_tab_id: if attach_browser {
-                self.browser_tab_id
-            } else {
-                None
-            },
+            browser_domain: tab.and_then(|tab| tab.domain.clone()),
+            browser_title: tab.and_then(|tab| tab.title.clone()),
+            browser_window_id: tab.and_then(|_| self.focused_browser.as_ref().map(|(_, id)| *id)),
+            browser_tab_id: tab.map(|tab| tab.tab_id),
+            tab_observation: tab.map(|tab| tab.observation).or(self.window_observation),
+            embedding_gemma_2: tab
+                .map(|tab| Arc::clone(&tab.embedding_gemma_2))
+                .unwrap_or_else(|| Arc::clone(&self.window_embedding)),
         })
     }
 }
@@ -164,6 +183,7 @@ pub fn build_timeline(
         }
 
         match &event.kind {
+            TelemetryKind::Heartbeat => {}
             TelemetryKind::InputSummary(bucket) => {
                 // Игнорируем полностью пустые тики в простое, но сохраняем реальную активность
                 let is_non_empty = bucket.keypress_count > 0
@@ -219,6 +239,72 @@ pub fn build_timeline(
     segments
 }
 
+pub(crate) const HEARTBEAT_TIMEOUT: TimeDuration = TimeDuration::seconds(90);
+
+pub(super) fn heartbeat_coverage(
+    events: &[TelemetryEvent],
+    from: OffsetDateTime,
+    to: OffsetDateTime,
+) -> Vec<(OffsetDateTime, OffsetDateTime)> {
+    let mut heartbeats: Vec<_> = events
+        .iter()
+        .filter(|event| matches!(event.kind, TelemetryKind::Heartbeat))
+        .map(|event| event.occurred_at)
+        .filter(|&at| at < to && at + HEARTBEAT_TIMEOUT > from)
+        .collect();
+    heartbeats.sort_unstable();
+    let mut coverage: Vec<(_, OffsetDateTime)> = Vec::new();
+    for at in heartbeats {
+        let start = at.max(from);
+        let end = (at + HEARTBEAT_TIMEOUT).min(to);
+        if let Some(previous) = coverage.last_mut()
+            && start <= previous.1
+        {
+            previous.1 = end;
+        } else {
+            coverage.push((start, end));
+        }
+    }
+    coverage
+}
+
+pub(super) fn clip_to_heartbeat_coverage(
+    segments: Vec<ActivitySegment>,
+    coverage: &[(OffsetDateTime, OffsetDateTime)],
+) -> Vec<ActivitySegment> {
+    let mut covered = Vec::new();
+    let mut windows = coverage.iter().peekable();
+    for segment in segments {
+        while let Some(&&(from, to)) = windows.peek() {
+            if from >= segment.end {
+                break;
+            }
+            let start = segment.start.max(from);
+            let end = segment.end.min(to);
+            if start < end {
+                covered.push(ActivitySegment {
+                    start,
+                    end,
+                    is_idle: segment.is_idle,
+                    context: segment.context.clone(),
+                    category: segment.category.clone(),
+                    buckets: segment
+                        .buckets
+                        .iter()
+                        .filter(|bucket| bucket.occurred_at > start && bucket.occurred_at <= end)
+                        .cloned()
+                        .collect(),
+                });
+            }
+            if to > segment.end {
+                break;
+            }
+            windows.next();
+        }
+    }
+    covered
+}
+
 fn flush_segment(
     segments: &mut Vec<ActivitySegment>,
     start: OffsetDateTime,
@@ -236,27 +322,24 @@ fn flush_segment(
     }
 
     let buckets = std::mem::take(pending_buckets);
-    let context = if state.is_idle {
-        None
-    } else {
-        state.current_context()
-    };
-
-    let category = match &context {
-        Some(ctx) if !state.is_idle => classifier.classify(ctx),
-        _ => ActivityCategory::Uncategorized,
-    };
+    let context = state.current_context();
+    let category = context
+        .as_ref()
+        .map_or(ActivityCategory::Uncategorized, |ctx| {
+            classifier.classify(ctx)
+        });
 
     // Склеиваем соседние сегменты с идентичным состоянием и категорией
-    if let Some(last) = segments.last_mut()
-        && last.end == start
-        && last.is_idle == state.is_idle
-        && last.context == context
-        && last.category == category
-    {
-        last.end = end;
-        last.buckets.extend(buckets);
-        return;
+    if let Some(last) = segments.last_mut() {
+        if last.end == start
+            && last.is_idle == state.is_idle
+            && last.context == context
+            && last.category == category
+        {
+            last.end = end;
+            last.buckets.extend(buckets);
+            return;
+        }
     }
 
     let duration: Duration = (end - start).try_into().unwrap_or(Duration::ZERO);
@@ -313,6 +396,8 @@ mod tests {
             ev(
                 90,
                 TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Arc::default(),
                     app_id: "code".to_owned(),
                     title: Some("timeline.rs".to_owned()),
                 },
@@ -333,6 +418,8 @@ mod tests {
             ev(
                 125,
                 TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Arc::default(),
                     app_id: "firefox".to_owned(),
                     title: Some("Docs".to_owned()),
                 },
@@ -368,7 +455,7 @@ mod tests {
         assert_eq!(segments[2].start, ts(140));
         assert_eq!(segments[2].end, ts(160));
         assert!(segments[2].is_idle);
-        assert!(segments[2].context.is_none());
+        assert_eq!(segments[2].context.as_ref().unwrap().app_id, "firefox");
     }
 
     #[test]
@@ -377,16 +464,46 @@ mod tests {
             ev(
                 100,
                 TelemetryKind::BrowserTab {
+                    observation: TabObservation {
+                        device_id: DeviceId(Uuid::nil()),
+                        event_id: timetracker_model::EventId(Uuid::new_v4()),
+                    },
                     source_id: "prof/sess".to_owned(),
                     window_id: 1,
                     tab_id: 10,
                     title: Some("YouTube".to_owned()),
                     domain: Some("youtube.com".to_owned()),
+                    embedding_gemma_2: Arc::default(),
+                },
+            ),
+            ev(
+                100,
+                TelemetryKind::BrowserFocus {
+                    source_id: "prof/sess".to_owned(),
+                    window_id: Some(1),
+                    focused: true,
+                },
+            ),
+            ev(
+                110,
+                TelemetryKind::BrowserTab {
+                    observation: TabObservation {
+                        device_id: DeviceId(Uuid::nil()),
+                        event_id: timetracker_model::EventId(Uuid::new_v4()),
+                    },
+                    source_id: "prof/sess".to_owned(),
+                    window_id: 2,
+                    tab_id: 20,
+                    title: Some("Background".to_owned()),
+                    domain: Some("example.org".to_owned()),
+                    embedding_gemma_2: Arc::default(),
                 },
             ),
             ev(
                 120,
                 TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Arc::default(),
                     app_id: "code".to_owned(),
                     title: Some("main.rs".to_owned()),
                 },
@@ -405,22 +522,21 @@ mod tests {
                 .as_deref(),
             Some("youtube.com")
         );
-        assert!(
-            segments[1]
-                .context
-                .as_ref()
-                .unwrap()
-                .browser_domain
-                .is_none()
-        );
+        let browser = segments[0].context.as_ref().unwrap();
+        assert_eq!(browser.browser_window_id, Some(1));
+        assert_eq!(browser.browser_tab_id, Some(10));
+        let desktop = segments[1].context.as_ref().unwrap();
+        assert!(desktop.browser_domain.is_none());
+        assert_eq!(desktop.browser_tab_id, None);
     }
-
     #[test]
     fn wakes_from_idle_on_non_empty_input_and_preserves_buckets_on_same_timestamp() {
         let events = vec![
             ev(
                 100,
                 TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Default::default(),
                     app_id: "code".to_owned(),
                     title: Some("main.rs".to_owned()),
                 },
@@ -442,6 +558,8 @@ mod tests {
             ev(
                 130,
                 TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Default::default(),
                     app_id: "code".to_owned(),
                     title: Some("lib.rs".to_owned()),
                 },

@@ -1,13 +1,39 @@
 import { useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { login } from "./api";
-import { getToken, setSession, subscribeSession } from "./session";
+import { login, restoreSession } from "./api";
+import { getSessionStatus, setSession, subscribeSession } from "./session";
 
 export function AuthGate({ children }: { children: ReactNode }) {
-  const token = useSyncExternalStore(subscribeSession, getToken);
+  const status = useSyncExternalStore(subscribeSession, getSessionStatus);
   const cache = useQueryClient();
+  const [problem, setProblem] = useState("");
+  const [attempt, setAttempt] = useState(0);
+
   useEffect(() => subscribeSession(() => { void cache.cancelQueries(); cache.clear(); }), [cache]);
-  return token ? children : <LoginPage />;
+  useEffect(() => {
+    if (status !== "checking") return;
+    const controller = new AbortController();
+    void restoreSession(controller.signal).then((response) => {
+      if (!controller.signal.aborted) setSession(response);
+    }).catch(() => {
+      if (!controller.signal.aborted && getSessionStatus() === "checking") {
+        setProblem("Could not check your session. Make sure the backend is running.");
+      }
+    });
+    return () => controller.abort();
+  }, [status, attempt]);
+
+  if (status === "signedIn") return children;
+  if (status === "signedOut") return <LoginPage />;
+  return <main className="mx-auto max-w-md space-y-3 px-6 py-20">
+    {problem ? <>
+      <p role="alert">{problem}</p>
+      <button type="button" className="auth-button" onClick={() => {
+        setProblem("");
+        setAttempt((value) => value + 1);
+      }}>Retry</button>
+    </> : <p role="status">Checking your session…</p>}
+  </main>;
 }
 function LoginPage() {
   const [error, setError] = useState("");

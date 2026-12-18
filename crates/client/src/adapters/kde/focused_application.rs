@@ -84,7 +84,11 @@ fn to_observation(event: &FocusEvent, collect_titles: bool) -> ObservationKind {
     } else {
         None
     };
-    ObservationKind::FocusedApplicationChanged { app_id, title }
+    ObservationKind::FocusedApplicationChanged {
+        app_id,
+        title,
+        embedding_gemma_2: vec![],
+    }
 }
 
 #[derive(Default)]
@@ -223,6 +227,7 @@ mod tests {
         assert_eq!(
             to_observation(&event, true),
             ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![],
                 app_id: "org.kde.konsole".into(),
                 title: Some("bash — Konsole".into()),
             }
@@ -230,6 +235,7 @@ mod tests {
         assert_eq!(
             to_observation(&event, false),
             ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![],
                 app_id: "org.kde.konsole".into(),
                 title: None,
             }
@@ -241,6 +247,7 @@ mod tests {
         assert_eq!(
             to_observation(&unfocused, true),
             ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![],
                 app_id: String::new(),
                 title: None,
             }

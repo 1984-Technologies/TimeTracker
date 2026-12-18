@@ -41,6 +41,7 @@ message AdapterStatusMessage {
 message FocusedApplicationChangedMessage {
   string app_id = 1;
   optional string title = 2;
+  repeated sint32 embedding_gemma_2 = 3;
 }
 
 message KeyboardButtonPressedMessage {
@@ -63,6 +64,9 @@ message ActiveBrowserTabChangedMessage {
   int64 window_id = 2;
   int64 tab_id = 3;
   optional string title = 4;
+  optional string domain = 5;
+  // L2-normalized EmbeddingGemma 2 classification vector scaled by 32767.
+  repeated sint32 embedding_gemma_2 = 6;
 }
 
 message ActiveBrowserTabTitleChangedMessage {
@@ -70,6 +74,9 @@ message ActiveBrowserTabTitleChangedMessage {
   int64 window_id = 2;
   int64 tab_id = 3;
   optional string title = 4;
+  optional string domain = 5;
+  // L2-normalized EmbeddingGemma 2 classification vector scaled by 32767.
+  repeated sint32 embedding_gemma_2 = 6;
 }
 
 message BrowserWindowFocusChangedMessage {
@@ -118,5 +125,6 @@ message EventMessage {
     ActiveBrowserTabTitleChangedMessage active_browser_tab_title_changed = 15;
     BrowserWindowFocusChangedMessage browser_window_focus_changed = 16;
     MouseKeyboardActivitySummaryMessage mouse_keyboard_activity_summary = 17;
+    ObservationTypeProto sensor_heartbeat = 18;
   }
 }

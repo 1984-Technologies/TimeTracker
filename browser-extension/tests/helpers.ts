@@ -28,7 +28,7 @@ export function fakeApi(local = new MemoryStorage(), session = new MemoryStorage
       get: async (id: number) => { const tab = tabs.get(id); if (!tab) throw new Error("closed"); return tab; },
       query: async ({ windowId }: { active: boolean; windowId: number }) => [...tabs.values()].filter((tab) => tab.windowId === windowId && tab.active),
       onActivated: new Hook<[{ tabId: number; windowId: number }]>(),
-      onUpdated: new Hook<[number, { title?: string }, Tab]>(),
+      onUpdated: new Hook<[number, { title?: string; url?: string }, Tab]>(),
       onRemoved: new Hook<[number, { windowId: number; isWindowClosing: boolean }]>(),
       onReplaced: new Hook<[number, number]>(),
       onAttached: new Hook<[number, { newWindowId: number }]>(),

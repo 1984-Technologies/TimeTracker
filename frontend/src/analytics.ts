@@ -1,9 +1,12 @@
-import type { ObservationType, UserAction, UserActionKind } from "./types";
+import type { ActivityLabel, ObservationType, UserAction, UserActionKind } from "./types";
+
+export const HEARTBEAT_TIMEOUT_MS = 90_000;
 
 export const eventKindOptions = [
   { value: "CollectorStarted", label: "Collector started" },
   { value: "CollectorStopped", label: "Collector stopped" },
   { value: "Heartbeat", label: "Heartbeat" },
+  { value: "SensorHeartbeat", label: "Sensor heartbeat" },
   { value: "IdleChanged", label: "Idle state changed" },
   { value: "FocusedApplicationChanged", label: "Application changed" },
   { value: "AdapterStatus", label: "Adapter status" },
@@ -13,6 +16,7 @@ export type EventKindName = (typeof eventKindOptions)[number]["value"];
 
 export function actionKindName(kind: UserActionKind): EventKindName {
   if (typeof kind === "string") return kind;
+  if ("SensorHeartbeat" in kind) return "SensorHeartbeat";
   if ("IdleChanged" in kind) return "IdleChanged";
   if ("FocusedApplicationChanged" in kind) return "FocusedApplicationChanged";
   return "AdapterStatus";
@@ -26,26 +30,41 @@ export function sortActionsNewestFirst(actions: UserAction[]): UserAction[] {
 
 export interface SensorStatus {
   observationType: ObservationType;
-  adapterId: string;
+  adapterId?: string;
   available: boolean;
   reason?: string;
   occurredAt: string;
   deviceId: string;
 }
 
-export function deriveSensorStatuses(actions: UserAction[]): SensorStatus[] {
+export function deriveSensorStatuses(actions: UserAction[], now?: number): SensorStatus[] {
   const latestByType = new Map<ObservationType, SensorStatus>();
 
   for (const action of sortActionsNewestFirst(actions)) {
-    if (typeof action.kind === "string" || !("AdapterStatus" in action.kind)) continue;
-
+    if (typeof action.kind === "string") continue;
+    const recentlySeen = now === undefined || now - Date.parse(action.occurred_at) <= HEARTBEAT_TIMEOUT_MS;
+    if ("SensorHeartbeat" in action.kind) {
+      const observationType = action.kind.SensorHeartbeat.observation_type;
+      if (!latestByType.has(observationType)) {
+        latestByType.set(observationType, {
+          observationType,
+          available: recentlySeen,
+          reason: recentlySeen ? undefined : "Heartbeat expired",
+          occurredAt: action.occurred_at,
+          deviceId: action.device_id,
+        });
+      }
+      continue;
+    }
+    if (!("AdapterStatus" in action.kind)) continue;
     const adapter = action.kind.AdapterStatus;
     if (latestByType.has(adapter.observation_type)) continue;
 
     latestByType.set(adapter.observation_type, {
       observationType: adapter.observation_type,
       adapterId: adapter.adapter_id,
-      available: adapter.status === "Available",
+      available: adapter.status === "Available" && recentlySeen &&
+        (now === undefined || adapter.observation_type !== "BrowserActivity"),
       reason:
         adapter.status === "Available" ? undefined : adapter.status.Unavailable.reason,
       occurredAt: action.occurred_at,
@@ -59,16 +78,23 @@ export function deriveSensorStatuses(actions: UserAction[]): SensorStatus[] {
 }
 
 const BUCKET_MS = 15 * 60 * 1000;
-const appColors = [
-  "#237a63",
-  "#4f6fa8",
-  "#d28a3c",
-  "#8b65a5",
-  "#c75d69",
-  "#4d8d9b",
-  "#7b8c45",
-  "#9a6a4a",
-];
+export const activityCategories: Record<ActivityLabel, [string, string]> = {
+  deep_work: ["Work", "#237a63"],
+  communication: ["Communication", "#4f6fa8"],
+  distraction: ["Distraction", "#c75d69"],
+  uncategorized: ["Uncategorized", "#94a3b8"],
+  idle: ["Idle", "#64736f"],
+};
+
+export function appColor(name: string): string {
+  const key = name.trim().toLowerCase();
+  let hash = 2166136261;
+  for (let index = 0; index < key.length; index++) {
+    hash = Math.imul(hash ^ key.charCodeAt(index), 16777619);
+  }
+  const hue = (hash >>> 0) % 360;
+  return `hsl(${hue}, 55%, 39%)`;
+}
 
 export interface AppSeries {
   key: string;
@@ -202,7 +228,7 @@ export function buildAppActivityChart(
     .map(([appId, totalMilliseconds], index) => ({
       key: `app${index}`,
       appId,
-      color: appColors[index % appColors.length],
+      color: appColor(appId),
       totalMilliseconds,
     }));
   const seriesByApp = new Map(series.map((item) => [item.appId, item]));

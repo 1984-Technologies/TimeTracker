@@ -55,7 +55,7 @@ fn write_device_id(path: &Path, device_id: DeviceId) -> Result<(), ClientError> 
     Ok(())
 }
 
-fn state_directory() -> Result<PathBuf, ClientError> {
+pub(crate) fn state_directory() -> Result<PathBuf, ClientError> {
     if let Some(path) = env::var_os("TIMETRACKER_STATE_DIR") {
         return Ok(path.into());
     }
