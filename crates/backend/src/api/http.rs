@@ -1,4 +1,5 @@
 use super::ApiError;
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -12,7 +13,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use timetracker_model::UserId;
+use timetracker_model::{DeviceId, UserId};
 use tokio::sync::watch;
 use tower_http::{
     cors::{AllowOrigin, CorsLayer},
@@ -292,6 +293,8 @@ struct AnalyticsQuery {
     start: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
     end: OffsetDateTime,
+    #[serde(default)]
+    exclude_device_ids: Option<String>,
 }
 
 async fn user_analytics(
@@ -304,8 +307,23 @@ async fn user_analytics(
         end: query.end,
     };
 
+    let mut excluded = HashSet::new();
+    if let Some(raw) = query.exclude_device_ids.as_deref() {
+        for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            let id = uuid::Uuid::parse_str(part).map_err(|_| {
+                ApiError::BadRequest(format!("invalid device id in exclude_device_ids: {part}"))
+            })?;
+            excluded.insert(DeviceId(id));
+        }
+    }
+
+    let filter = if excluded.is_empty() {
+        None
+    } else {
+        Some(&excluded)
+    };
     let report = dashboard
-        .user_analytics(user_id, range, query.classifier)
+        .user_analytics_filtered(user_id, range, query.classifier, filter)
         .await?;
     Ok(Json(report))
 }

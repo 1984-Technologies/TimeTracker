@@ -2,18 +2,25 @@ pub mod classifier;
 pub mod detectors;
 pub mod model;
 pub mod ports;
+pub mod probabilistic;
 mod semantic;
 pub mod timeline;
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use time::OffsetDateTime;
-use timetracker_model::UserId;
+use timetracker_model::{DeviceId, UserId};
 
 pub use model::{
     ActivityCategory, ActivityInterval, ActivityLabel, ActivitySegment, AnalyticsError,
-    AnalyticsReport, AnomalyFlag, ClassifierMode, DetectorVerdict, InputBucket, InputSample,
-    KinematicFeatures, ProjectBreakdown, TabCorrection, TabObservation, TelemetryEvent,
+    AnalyticsReport, AnomalyFlag, ClassifierMode, ConfidenceTimelinePoint, DetectorVerdict,
+    DistributionPoint, HumanConfidenceDistribution, InputBucket, InputSample,
+    KinematicDistributionBucket, KinematicDistributions, KinematicFeatures, ProjectBreakdown,
+    ProjectTimeDistribution, TabCorrection, TabObservation, TaskTimeDistribution, TelemetryEvent,
     TelemetryKind, WorkContext,
 };
 pub use ports::{ActivityClassifier, AuthenticityDetector, TelemetrySource};
@@ -88,6 +95,18 @@ impl AnalyticsEngine {
         end: OffsetDateTime,
         mode: ClassifierMode,
     ) -> Result<AnalyticsReport, AnalyticsError> {
+        self.analyze_user_filtered(user_id, start, end, mode, None)
+            .await
+    }
+
+    pub async fn analyze_user_filtered(
+        &self,
+        user_id: UserId,
+        start: OffsetDateTime,
+        end: OffsetDateTime,
+        mode: ClassifierMode,
+        excluded_devices: Option<&HashSet<DeviceId>>,
+    ) -> Result<AnalyticsReport, AnalyticsError> {
         if start > end {
             return Err(AnalyticsError::InvalidRange(
                 "start must be <= end".to_owned(),
@@ -109,17 +128,25 @@ impl AnalyticsEngine {
                 median_focus_streak_ms: 0,
                 longest_deep_work_streak_ms: 0,
                 projects: Vec::new(),
-                overall_human_confidence: 1.0,
+                overall_human_confidence: None,
                 verdicts: Vec::new(),
                 intervals: Vec::new(),
                 input_samples: Vec::new(),
+                project_distributions: Vec::new(),
+                task_distributions: Vec::new(),
+                confidence_timeline: Vec::new(),
+                human_confidence_distribution: None,
+                kinematic_distributions: None,
             });
         }
 
-        let events = self
+        let mut events = self
             .source
             .fetch_stream(user_id, start, effective_end)
             .await?;
+        if let Some(excluded) = excluded_devices {
+            events.retain(|event| !excluded.contains(&event.device_id));
+        }
         let input_samples = events
             .iter()
             .filter_map(|event| match &event.kind {
@@ -285,6 +312,18 @@ impl AnalyticsEngine {
             .collect();
 
         let overall_human_confidence = aggregate_confidence(&verdicts);
+        let active_work_ms = duration_to_ms(active_work);
+        let project_distributions =
+            probabilistic::compute_project_distributions(&segments, active_work_ms);
+        let task_distributions =
+            probabilistic::compute_task_distributions(&segments, active_work_ms);
+        let confidence_timeline =
+            probabilistic::compute_confidence_timeline(&segments, &verdicts, start, effective_end);
+        let human_confidence_distribution = probabilistic::compute_human_confidence_distribution(
+            &segments,
+            overall_human_confidence,
+        );
+        let kinematic_distributions = probabilistic::compute_kinematic_distributions(&segments);
 
         Ok(AnalyticsReport {
             total_tracked_ms: duration_to_ms(active_work + idle_time),
@@ -302,6 +341,11 @@ impl AnalyticsEngine {
             verdicts,
             intervals: activity_intervals(&segments, &calibration, &app_rules),
             input_samples,
+            project_distributions,
+            task_distributions,
+            confidence_timeline,
+            human_confidence_distribution,
+            kinematic_distributions,
         })
     }
 
@@ -421,21 +465,16 @@ fn compute_median(values: &mut [u64]) -> u64 {
     }
 }
 
-fn aggregate_confidence(verdicts: &[DetectorVerdict]) -> f64 {
+fn aggregate_confidence(verdicts: &[DetectorVerdict]) -> Option<f64> {
     if verdicts.is_empty() {
-        return 1.0;
+        return None;
     }
-    let min_score = verdicts
+    let product = verdicts
         .iter()
         .map(|v| v.human_confidence.clamp(0.0, 1.0))
-        .fold(1.0, f64::min);
-    let mean_score = verdicts
-        .iter()
-        .map(|v| v.human_confidence.clamp(0.0, 1.0))
-        .sum::<f64>()
-        / (verdicts.len() as f64);
-
-    0.7 * min_score + 0.3 * mean_score
+        .product::<f64>()
+        .clamp(0.0, 1.0);
+    Some(product)
 }
 
 fn app_rule(rules: &HashMap<String, ActivityLabel>, app_id: &str) -> Option<ActivityLabel> {
@@ -704,5 +743,75 @@ mod tests {
                 },
             ]
         );
+    }
+    #[test]
+    fn aggregate_confidence_is_none_when_empty_and_zero_when_any_detector_fails() {
+        assert_eq!(aggregate_confidence(&[]), None);
+
+        let mixed = vec![
+            DetectorVerdict {
+                detector: "cadence".to_owned(),
+                human_confidence: 1.0,
+                flags: Vec::new(),
+            },
+            DetectorVerdict {
+                detector: "kinematics".to_owned(),
+                human_confidence: 0.0,
+                flags: Vec::new(),
+            },
+        ];
+        assert_eq!(aggregate_confidence(&mixed), Some(0.0));
+    }
+
+    #[tokio::test]
+    async fn excludes_filtered_devices_from_analytics() {
+        let dev_keep = DeviceId(Uuid::new_v4());
+        let dev_drop = DeviceId(Uuid::new_v4());
+        let events = vec![
+            TelemetryEvent {
+                device_id: dev_keep,
+                occurred_at: ts(0),
+                kind: TelemetryKind::Heartbeat,
+            },
+            TelemetryEvent {
+                device_id: dev_keep,
+                occurred_at: ts(0),
+                kind: TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Default::default(),
+                    app_id: "jetbrains-rustrover".to_owned(),
+                    title: Some("TimeTracker – mod.rs".to_owned()),
+                },
+            },
+            TelemetryEvent {
+                device_id: dev_drop,
+                occurred_at: ts(20),
+                kind: TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Default::default(),
+                    app_id: "org.telegram.desktop".to_owned(),
+                    title: Some("Chat".to_owned()),
+                },
+            },
+        ];
+
+        let mut excluded = HashSet::new();
+        excluded.insert(dev_drop);
+
+        let engine = AnalyticsEngine::with_defaults(Arc::new(StaticSource(events)));
+        let report = engine
+            .analyze_user_filtered(
+                UserId(Uuid::new_v4()),
+                ts(0),
+                ts(60),
+                ClassifierMode::Rules,
+                Some(&excluded),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(report.deep_work_ms, 60_000);
+        assert_eq!(report.communication_ms, 0);
+        assert_eq!(report.context_switches, 0);
     }
 }

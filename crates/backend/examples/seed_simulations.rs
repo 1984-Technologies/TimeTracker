@@ -17,6 +17,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let event_repo = PostgresEventRepository::new(pool.clone());
     let now = OffsetDateTime::now_utc();
 
+    // 0. Эталонный живой разработчик (~2 ч 13 мин, 3 проекта, документация, перерывы, Idle)
+    seed_scenario(
+        &pool,
+        &event_repo,
+        "sim-0-real-dev",
+        build_real_dev_events(now),
+    )
+    .await?;
+
     // 1. Периодический джиггер (микросдвиг мыши ровно раз в 50 секунд, без клавиатуры)
     seed_scenario(
         &pool,
@@ -53,8 +62,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
 
+    // 5. Анти-таймтрекер с малыми шумами траекторий и джиттером интервалов
+    seed_scenario(
+        &pool,
+        &event_repo,
+        "sim-5-noisy-bot",
+        build_noisy_bot_events(now),
+    )
+    .await?;
+
+    // 6. Шумный smooth_wander ровно в середине смены (человек -> бот -> человек)
+    seed_scenario(
+        &pool,
+        &event_repo,
+        "sim-6-noisy-wander-mixed",
+        build_noisy_wander_mixed_events(now),
+    )
+    .await?;
+
+    // 7. Короткая сессия (< 1 минуты ввода) для проверки состояния Insufficient data
+    seed_scenario(
+        &pool,
+        &event_repo,
+        "sim-7-short-session",
+        build_short_session_events(now),
+    )
+    .await?;
+
     println!(
-        "Готово! Откройте http://127.0.0.1:5173/ (Team activity) и проверьте пользователей sim-1..sim-4."
+        "Готово! Откройте http://127.0.0.1:5173/ (Team activity) и проверьте пользователей sim-0..sim-7."
     );
     Ok(())
 }
@@ -97,6 +133,17 @@ async fn seed_scenario(
         .execute(pool)
         .await?;
 
+    if let (Some(first), Some(last)) = (
+        events.iter().map(|event| event.occurred_at).min(),
+        events.iter().map(|event| event.occurred_at).max(),
+    ) {
+        let mut at = first;
+        while at <= last {
+            events.push(make_event(at, EventKind::Heartbeat));
+            at += time::Duration::seconds(30);
+        }
+        events.sort_by_key(|event| event.occurred_at);
+    }
     for ev in &mut events {
         ev.device_id = device_id;
     }
@@ -317,6 +364,338 @@ fn build_mixed_shift_events(now: OffsetDateTime) -> Vec<Event> {
             }),
         ));
         t += Duration::seconds(15);
+    }
+
+    events
+}
+
+/// Сценарий 5: Анти-таймтрекер с малыми шумами (джиттер интервалов, слегка сбитая асимметрия и ненулевая дисперсия TP).
+fn build_noisy_bot_events(now: OffsetDateTime) -> Vec<Event> {
+    let start = now - Duration::minutes(20);
+    let mut events = vec![
+        make_event(start, EventKind::CollectorStarted),
+        make_event(
+            start + Duration::seconds(1),
+            EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![],
+                app_id: "code".into(),
+                title: Some("worker.rs — TimeTracker — Visual Studio Code".into()),
+            }),
+        ),
+    ];
+
+    let mut t = start + Duration::seconds(10);
+    let mut step = 0u32;
+    while t < now - Duration::seconds(15) {
+        step += 1;
+        let is_click = step.is_multiple_of(5);
+        events.push(make_event(
+            t,
+            EventKind::Observation(ObservationKind::MouseKeyboardActivitySummary {
+                keypress_count: 0,
+                mouse_click_count: u64::from(is_click),
+                mouse_move_count: u64::from(30 + (step * 7) % 15),
+                window_duration_ms: 10_000,
+                kinematics: Some(KinematicSummary {
+                    trajectory_count: 4,
+                    mean_throughput_mbps: 7800 + (step % 4) * 450,
+                    throughput_variance_mbps2: 280 + (step % 3) * 90,
+                    mean_velocity_asymmetry_bps: 4750 + (step % 5) * 120,
+                    mean_straightness_ratio_bps: 10070 + (step % 3) * 35,
+                    mean_pre_click_hover_ms: if is_click { 4 + (step % 6) } else { 0 },
+                    approach_angle_alignment_bps: 200 + (step % 3) * 35,
+                }),
+            }),
+        ));
+        t += Duration::seconds(i64::from(10 + (step % 4)));
+    }
+
+    events
+}
+
+fn emit_human_buckets(
+    events: &mut Vec<Event>,
+    from: OffsetDateTime,
+    to: OffsetDateTime,
+    step_seed: &mut u32,
+) {
+    let mut t = from + Duration::seconds(10);
+    while t < to {
+        *step_seed += 1;
+        let s = *step_seed;
+        events.push(make_event(
+            t,
+            EventKind::Observation(ObservationKind::MouseKeyboardActivitySummary {
+                keypress_count: u64::from(18 + (s * 7) % 38),
+                mouse_click_count: u64::from(1 + s % 3),
+                mouse_move_count: u64::from(14 + (s * 11) % 36),
+                window_duration_ms: 10_000,
+                kinematics: Some(human_kinematics(s)),
+            }),
+        ));
+        t += Duration::seconds(i64::from(10 + (s * 5) % 13));
+    }
+}
+
+/// Сценарий 0: Реалистичный рабочий отрезок живого разработчика (~2 ч 13 мин) с 3 проектами,
+/// неатрибутированными контекстами (терминал, docs.rs, ChatGPT, Overleaf), мессенджером, YouTube и Idle.
+fn build_real_dev_events(now: OffsetDateTime) -> Vec<Event> {
+    let start = now - Duration::minutes(133);
+    let mut events = vec![make_event(start, EventKind::CollectorStarted)];
+    let mut step = 0u32;
+
+    let focus = |events: &mut Vec<Event>, offset_min: i64, app_id: &str, title: Option<&str>| {
+        events.push(make_event(
+            start + Duration::minutes(offset_min),
+            EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![],
+                app_id: app_id.to_owned(),
+                title: title.map(str::to_owned),
+            }),
+        ));
+    };
+
+    // 0..25м: TimeTracker (IDE, TT-42) + 25..31м: терминал (Cargo.toml -> project: None) + 31..35м: docs.rs (project: None)
+    focus(
+        &mut events,
+        0,
+        "jetbrains-rustrover",
+        Some("TT-42 — TimeTracker [~/RustRoverProjects/TimeTracker] – mod.rs"),
+    );
+    emit_human_buckets(&mut events, start, start + Duration::minutes(25), &mut step);
+
+    focus(&mut events, 25, "alacritty", Some("Cargo.toml"));
+    emit_human_buckets(
+        &mut events,
+        start + Duration::minutes(25),
+        start + Duration::minutes(31),
+        &mut step,
+    );
+
+    focus(
+        &mut events,
+        31,
+        "org.mozilla.firefox",
+        Some("std::time::Duration - Rust — Mozilla Firefox"),
+    );
+    emit_human_buckets(
+        &mut events,
+        start + Duration::minutes(31),
+        start + Duration::minutes(35),
+        &mut step,
+    );
+
+    // 35..52м: снова TimeTracker (#58) + 52..60м: Telegram (Communication) + 60..70м: Idle
+    focus(
+        &mut events,
+        35,
+        "jetbrains-rustrover",
+        Some("#58 — TimeTracker [~/RustRoverProjects/TimeTracker] – probabilistic.rs"),
+    );
+    emit_human_buckets(
+        &mut events,
+        start + Duration::minutes(35),
+        start + Duration::minutes(52),
+        &mut step,
+    );
+
+    focus(
+        &mut events,
+        52,
+        "org.telegram.desktop",
+        Some("Engineering Chat"),
+    );
+    emit_human_buckets(
+        &mut events,
+        start + Duration::minutes(52),
+        start + Duration::minutes(60),
+        &mut step,
+    );
+
+    events.push(make_event(
+        start + Duration::minutes(60),
+        EventKind::Observation(ObservationKind::IdleChanged { idle: true }),
+    ));
+    events.push(make_event(
+        start + Duration::minutes(70),
+        EventKind::Observation(ObservationKind::IdleChanged { idle: false }),
+    ));
+
+    // 70..95м: BillingAPI (VS Code, BILL-17) + 95..101м: ChatGPT (project: None) + 101..107м: YouTube (Distraction)
+    focus(
+        &mut events,
+        70,
+        "code",
+        Some("BILL-17 — invoice_service.rs — BillingAPI — Visual Studio Code"),
+    );
+    emit_human_buckets(
+        &mut events,
+        start + Duration::minutes(70),
+        start + Duration::minutes(95),
+        &mut step,
+    );
+
+    focus(
+        &mut events,
+        95,
+        "org.mozilla.firefox",
+        Some("ChatGPT — Mozilla Firefox"),
+    );
+    emit_human_buckets(
+        &mut events,
+        start + Duration::minutes(95),
+        start + Duration::minutes(101),
+        &mut step,
+    );
+
+    focus(
+        &mut events,
+        101,
+        "org.mozilla.firefox",
+        Some("RustConf Talk - YouTube — Mozilla Firefox"),
+    );
+    emit_human_buckets(
+        &mut events,
+        start + Duration::minutes(101),
+        start + Duration::minutes(107),
+        &mut step,
+    );
+
+    // 107..122м: Docs (Obsidian) + 122..126м: Overleaf (project: None) + 126..133м: TimeTracker (IDE)
+    focus(&mut events, 107, "obsidian", Some("architecture.md — Docs"));
+    emit_human_buckets(
+        &mut events,
+        start + Duration::minutes(107),
+        start + Duration::minutes(122),
+        &mut step,
+    );
+
+    focus(
+        &mut events,
+        122,
+        "org.mozilla.firefox",
+        Some("Overleaf — Mozilla Firefox"),
+    );
+    emit_human_buckets(
+        &mut events,
+        start + Duration::minutes(122),
+        start + Duration::minutes(126),
+        &mut step,
+    );
+
+    focus(
+        &mut events,
+        126,
+        "jetbrains-rustrover",
+        Some("TT-42 — TimeTracker [~/RustRoverProjects/TimeTracker] – AnalyticsCharts.tsx"),
+    );
+    emit_human_buckets(
+        &mut events,
+        start + Duration::minutes(126),
+        now - Duration::seconds(15),
+        &mut step,
+    );
+
+    events
+}
+
+/// Сценарий 6: Шумный smooth_wander ровно посередине смены (человек 10м -> бот 16м -> человек 10м).
+fn build_noisy_wander_mixed_events(now: OffsetDateTime) -> Vec<Event> {
+    let start = now - Duration::minutes(36);
+    let bot_start = start + Duration::minutes(10);
+    let bot_end = start + Duration::minutes(26);
+
+    let mut events = vec![
+        make_event(start, EventKind::CollectorStarted),
+        make_event(
+            start + Duration::seconds(1),
+            EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![],
+                app_id: "jetbrains-rustrover".into(),
+                title: Some("TimeTracker – analytics.rs".into()),
+            }),
+        ),
+    ];
+
+    let mut step = 0u32;
+    emit_human_buckets(&mut events, start, bot_start, &mut step);
+
+    // Середина смены: шумный бот с редкими фейковыми кликами и малыми шумами траекторий
+    events.push(make_event(
+        bot_start,
+        EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+            embedding_gemma_2: vec![],
+            app_id: "org.mozilla.firefox".into(),
+            title: Some("GitHub · 1984-technologies/timetracker — Mozilla Firefox".into()),
+        }),
+    ));
+
+    let mut t = bot_start + Duration::seconds(10);
+    let mut bot_step = 0u32;
+    while t < bot_end {
+        bot_step += 1;
+        let is_click = bot_step.is_multiple_of(16);
+        events.push(make_event(
+            t,
+            EventKind::Observation(ObservationKind::MouseKeyboardActivitySummary {
+                keypress_count: 0,
+                mouse_click_count: u64::from(is_click),
+                mouse_move_count: u64::from(32 + (bot_step * 5) % 12),
+                window_duration_ms: 10_000,
+                kinematics: Some(KinematicSummary {
+                    trajectory_count: 4,
+                    mean_throughput_mbps: 7750 + (bot_step % 4) * 350,
+                    throughput_variance_mbps2: 240 + (bot_step % 3) * 80,
+                    mean_velocity_asymmetry_bps: 4720 + (bot_step % 5) * 110,
+                    mean_straightness_ratio_bps: 10060 + (bot_step % 3) * 40,
+                    mean_pre_click_hover_ms: if is_click { 5 + (bot_step % 6) } else { 0 },
+                    approach_angle_alignment_bps: 210 + (bot_step % 3) * 30,
+                }),
+            }),
+        ));
+        t += Duration::seconds(i64::from(10 + (bot_step % 3)));
+    }
+
+    // Возврат живого разработчика
+    events.push(make_event(
+        bot_end,
+        EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+            embedding_gemma_2: vec![],
+            app_id: "jetbrains-rustrover".into(),
+            title: Some("TimeTracker – charts.rs".into()),
+        }),
+    ));
+    emit_human_buckets(&mut events, bot_end, now - Duration::seconds(15), &mut step);
+
+    events
+}
+
+/// Сценарий 7: Короткая сессия (< 1 минуты ввода, 3 бакета) для проверки состояния Insufficient data.
+fn build_short_session_events(now: OffsetDateTime) -> Vec<Event> {
+    let start = now - Duration::seconds(50);
+    let mut events = vec![
+        make_event(start, EventKind::CollectorStarted),
+        make_event(
+            start + Duration::seconds(1),
+            EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![],
+                app_id: "jetbrains-rustrover".into(),
+                title: Some("TimeTracker – main.rs".into()),
+            }),
+        ),
+    ];
+
+    for (idx, offset) in [10, 22, 35].into_iter().enumerate() {
+        events.push(make_event(
+            start + Duration::seconds(offset),
+            EventKind::Observation(ObservationKind::MouseKeyboardActivitySummary {
+                keypress_count: 24 + (idx as u64) * 5,
+                mouse_click_count: 1,
+                mouse_move_count: 18 + (idx as u64) * 4,
+                window_duration_ms: 10_000,
+                kinematics: Some(human_kinematics(idx as u32)),
+            }),
+        ));
     }
 
     events

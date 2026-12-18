@@ -93,6 +93,17 @@ impl DashboardService {
         range: TimeRange,
         mode: ClassifierMode,
     ) -> Result<AnalyticsReport, BackendError> {
+        self.user_analytics_filtered(user_id, range, mode, None)
+            .await
+    }
+
+    pub async fn user_analytics_filtered(
+        &self,
+        user_id: UserId,
+        range: TimeRange,
+        mode: ClassifierMode,
+        excluded_devices: Option<&HashSet<DeviceId>>,
+    ) -> Result<AnalyticsReport, BackendError> {
         range.validate()?;
 
         let engine = self.analytics.as_ref().ok_or_else(|| {
@@ -100,7 +111,7 @@ impl DashboardService {
         })?;
 
         engine
-            .analyze_user(user_id, range.start, range.end, mode)
+            .analyze_user_filtered(user_id, range.start, range.end, mode, excluded_devices)
             .await
             .map_err(|err| match err {
                 AnalyticsError::InvalidRange(msg) => BackendError::Validation(msg),

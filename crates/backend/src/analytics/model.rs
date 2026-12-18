@@ -98,6 +98,8 @@ pub struct WorkContext {
     pub window_title: Option<String>,
     pub browser_domain: Option<String>,
     pub browser_title: Option<String>,
+    pub browser_window_id: Option<i64>,
+    pub browser_tab_id: Option<i64>,
     #[serde(skip)]
     pub tab_observation: Option<TabObservation>,
     #[serde(skip)]
@@ -233,6 +235,91 @@ pub struct InputSample {
     pub moves: u64,
 }
 
+/// Точка на кривой вероятностного распределения (плотность и хвост P(X >= x)).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DistributionPoint {
+    pub x: f64,
+    pub density: f64,
+    pub prob_at_least: f64,
+}
+
+/// Вероятностная оценка времени и доли работы по конкретному проекту.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProjectTimeDistribution {
+    pub project: String,
+    pub direct_duration_ms: u64,
+    pub expected_duration_ms: u64,
+    pub std_dev_ms: u64,
+    pub p10_duration_ms: u64,
+    pub p50_duration_ms: u64,
+    pub p90_duration_ms: u64,
+    pub expected_share: f64,
+    pub p10_share: f64,
+    pub p90_share: f64,
+    pub share_distribution: Vec<DistributionPoint>,
+}
+
+/// Вероятностная оценка времени и доли работы по конкретной задаче (тикет, issue/PR или файл).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TaskTimeDistribution {
+    pub task: String,
+    pub project: Option<String>,
+    pub source_kind: String,
+    pub direct_duration_ms: u64,
+    pub expected_duration_ms: u64,
+    pub std_dev_ms: u64,
+    pub p10_duration_ms: u64,
+    pub p50_duration_ms: u64,
+    pub p90_duration_ms: u64,
+    pub expected_share: f64,
+    pub p10_share: f64,
+    pub p90_share: f64,
+    pub task_confidence: f64,
+    pub share_distribution: Vec<DistributionPoint>,
+}
+
+/// Точка на временном графике вероятности «человек vs бот».
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ConfidenceTimelinePoint {
+    #[serde(with = "time::serde::rfc3339")]
+    pub start: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub end: OffsetDateTime,
+    pub human_probability: f64,
+    pub bucket_count: u32,
+    pub flag_codes: Vec<String>,
+}
+
+/// Апостериорное Beta-распределение уверенности, что активность принадлежит человеку.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HumanConfidenceDistribution {
+    pub alpha: f64,
+    pub beta: f64,
+    pub mean: f64,
+    pub p10: f64,
+    pub p90: f64,
+    pub sample_buckets: u32,
+    pub curve: Vec<DistributionPoint>,
+}
+
+/// Столбец гистограммы кинематического признака.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KinematicDistributionBucket {
+    pub label: String,
+    pub count: u32,
+    pub is_human_zone: bool,
+}
+
+/// Набор гистограмм кинематики курсора по активным бакетам.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KinematicDistributions {
+    pub total_samples: u32,
+    pub asymmetry_bins: Vec<KinematicDistributionBucket>,
+    pub throughput_bins: Vec<KinematicDistributionBucket>,
+    pub straightness_bins: Vec<KinematicDistributionBucket>,
+    pub hover_ms_bins: Vec<KinematicDistributionBucket>,
+}
+
 /// Итоговый аналитический отчет за запрошенный период.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AnalyticsReport {
@@ -247,12 +334,17 @@ pub struct AnalyticsReport {
     pub median_focus_streak_ms: u64,
     pub longest_deep_work_streak_ms: u64,
     pub projects: Vec<ProjectBreakdown>,
-    pub overall_human_confidence: f64,
+    pub overall_human_confidence: Option<f64>,
     pub verdicts: Vec<DetectorVerdict>,
     #[serde(default)]
     pub intervals: Vec<ActivityInterval>,
     #[serde(default)]
     pub input_samples: Vec<InputSample>,
+    pub project_distributions: Vec<ProjectTimeDistribution>,
+    pub task_distributions: Vec<TaskTimeDistribution>,
+    pub confidence_timeline: Vec<ConfidenceTimelinePoint>,
+    pub human_confidence_distribution: Option<HumanConfidenceDistribution>,
+    pub kinematic_distributions: Option<KinematicDistributions>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

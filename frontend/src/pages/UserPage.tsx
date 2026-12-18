@@ -69,9 +69,15 @@ export function UserPage() {
     refetchInterval: 15_000,
   });
 
+  const excludedDeviceIds = useMemo(
+    () => [...excludedDevices].sort(),
+    [excludedDevices],
+  );
+
   const analytics = useQuery({
-    queryKey: ["analytics", userId, appliedRange.start, appliedRange.end, classifier],
-    queryFn: ({ signal }) => getUserAnalytics(userId, appliedRange, classifier, signal),
+    queryKey: ["analytics", userId, appliedRange.start, appliedRange.end, classifier, excludedDeviceIds],
+    queryFn: ({ signal }) =>
+      getUserAnalytics(userId, { ...appliedRange, excludeDeviceIds: excludedDeviceIds }, classifier, signal),
     enabled: Boolean(userId),
   });
 

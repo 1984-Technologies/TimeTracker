@@ -181,7 +181,12 @@ pub(super) fn classify_desktop(app_id: &str, title: Option<&str>) -> ActivityCat
         return ActivityCategory::DeepWork { project };
     }
     if WORK_TOOLS.contains(&app.as_str()) {
-        return ActivityCategory::DeepWork { project: None };
+        let project = if ["konsole", "org.kde.konsole"].contains(&app.as_str()) {
+            title.and_then(extract_workspace_from_title)
+        } else {
+            None
+        };
+        return ActivityCategory::DeepWork { project };
     }
     if MESSENGERS_AND_CALLS.contains(&app.as_str()) {
         return ActivityCategory::Communication;
@@ -287,11 +292,33 @@ fn extract_workspace_from_title(title: &str) -> Option<String> {
         "chromium",
         "github",
         "gitlab",
+        "konsole",
+        "alacritty",
+        "kitty",
+        "wezterm",
+        "terminal",
+        "gnome-terminal",
+        "ghostty",
+        "iterm",
+        "iterm2",
+        "obsidian",
     ];
 
     for part in parts.iter().rev() {
         // Убираем суффикс пути в скобках у JetBrains IDE: "TimeTracker [~/...]" -> "TimeTracker"
         let cleaned = part.split('[').next().unwrap_or(part).trim();
+        let lower = cleaned.to_ascii_lowercase();
+        if lower.starts_with("commit:")
+            || [": zsh", ": bash", ": fish", ": sh"]
+                .iter()
+                .any(|shell| lower.ends_with(shell))
+        {
+            continue;
+        }
+        let cleaned = cleaned.split(" : ").next().unwrap_or(cleaned).trim();
+        if cleaned == "~" || ["zsh", "bash", "fish", "sh", "pwsh"].contains(&cleaned) {
+            continue;
+        }
         if cleaned.is_empty() || cleaned.contains(['/', '\\']) {
             continue;
         }
@@ -355,6 +382,8 @@ mod tests {
             app_id: "code".to_owned(),
             window_title: Some("timeline.rs — timetracker — Visual Studio Code".to_owned()),
             browser_domain: None,
+            browser_window_id: None,
+            browser_tab_id: None,
             browser_title: None,
             tab_observation: None,
             embedding_gemma_2: Default::default(),
@@ -370,6 +399,8 @@ mod tests {
             app_id: "jetbrains-rustrover".to_owned(),
             window_title: Some("TimeTracker [~/RustRoverProjects/TimeTracker] – mod.rs".to_owned()),
             browser_domain: None,
+            browser_window_id: None,
+            browser_tab_id: None,
             browser_title: None,
             tab_observation: None,
             embedding_gemma_2: Default::default(),
@@ -385,6 +416,8 @@ mod tests {
             app_id: "firefox".to_owned(),
             window_title: None,
             browser_domain: Some("github.com".to_owned()),
+            browser_window_id: None,
+            browser_tab_id: None,
             browser_title: Some("Pull requests · 1984-technologies/timetracker".to_owned()),
             tab_observation: None,
             embedding_gemma_2: Default::default(),
@@ -400,6 +433,8 @@ mod tests {
             app_id: "org.mozilla.firefox".to_owned(),
             window_title: Some("std::time::Duration - Rust — Mozilla Firefox".to_owned()),
             browser_domain: None,
+            browser_window_id: None,
+            browser_tab_id: None,
             browser_title: None,
             tab_observation: None,
             embedding_gemma_2: Default::default(),
@@ -407,6 +442,55 @@ mod tests {
         assert_eq!(
             RuleBasedClassifier.classify(&ctx_firefox_docs),
             ActivityCategory::Uncategorized
+        );
+    }
+    #[test]
+    fn ignores_terminal_and_commit_dialog_titles_as_projects() {
+        let ctx_konsole = WorkContext {
+            app_id: "org.kde.konsole".to_owned(),
+            window_title: Some("magus : zsh — Konsole".to_owned()),
+            browser_domain: None,
+            browser_title: None,
+            browser_window_id: None,
+            browser_tab_id: None,
+            tab_observation: None,
+            embedding_gemma_2: Default::default(),
+        };
+        assert_eq!(
+            RuleBasedClassifier.classify(&ctx_konsole),
+            ActivityCategory::DeepWork { project: None }
+        );
+
+        let ctx_commit = WorkContext {
+            app_id: "jetbrains-rustrover".to_owned(),
+            window_title: Some("Commit: timeline.rs".to_owned()),
+            browser_domain: None,
+            browser_title: None,
+            browser_window_id: None,
+            browser_tab_id: None,
+            tab_observation: None,
+            embedding_gemma_2: Default::default(),
+        };
+        assert_eq!(
+            RuleBasedClassifier.classify(&ctx_commit),
+            ActivityCategory::DeepWork { project: None }
+        );
+
+        let ctx_konsole_project = WorkContext {
+            app_id: "org.kde.konsole".to_owned(),
+            window_title: Some("TimeTracker : agy — Konsole".to_owned()),
+            browser_domain: None,
+            browser_title: None,
+            browser_window_id: None,
+            browser_tab_id: None,
+            tab_observation: None,
+            embedding_gemma_2: Default::default(),
+        };
+        assert_eq!(
+            RuleBasedClassifier.classify(&ctx_konsole_project),
+            ActivityCategory::DeepWork {
+                project: Some("TimeTracker".to_owned())
+            }
         );
     }
 }

@@ -459,7 +459,7 @@ async fn postgres_analytics_reconstructs_timeline_and_reads_input_summaries() {
     assert_eq!(report.active_work_ms, 80_000);
     assert_eq!(report.deep_work_ms, 80_000);
     assert_eq!(report.idle_time_ms, 40_000);
-    assert_eq!(report.overall_human_confidence, 1.0);
+    assert_eq!(report.overall_human_confidence, None);
     assert_eq!(report.input_samples.len(), 1);
     let input = &report.input_samples[0];
     assert_eq!(input.end, base + time::Duration::seconds(10));

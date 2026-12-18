@@ -6,8 +6,9 @@ import {
     Layers,
     Repeat,
 } from "lucide-react";
+import { AnalyticsCharts } from "./AnalyticsCharts";
 import { activityCategories } from "../analytics";
-import { formatDateTime } from "../lib";
+import { formatDateTime, formatDetailedDuration } from "../lib";
 import type { AnalyticsReport, TabLabel } from "../types";
 
 interface AnalyticsOverviewProps {
@@ -17,25 +18,11 @@ interface AnalyticsOverviewProps {
 const detectorLabels: Record<string, string> = {
     bucket_cadence_detector: "Input cadence & rhythm",
     fitts_kinematic_detector: "Cursor kinematics (Fitts' Law)",
+    browser_behavior_detector: "Browser behavior",
 };
 
-function formatDetailedDuration(ms: number): string {
-    if (!Number.isFinite(ms) || ms <= 0) return "0s";
-    const totalSeconds = Math.round(ms / 1000);
-    if (totalSeconds < 60) return `${totalSeconds}s`;
-
-    const totalMinutes = Math.floor(totalSeconds / 60);
-    const seconds = totalSeconds % 60;
-    if (totalMinutes < 60) {
-        return seconds === 0 ? `${totalMinutes}m` : `${totalMinutes}m ${seconds}s`;
-    }
-
-    const hours = Math.floor(totalMinutes / 60);
-    const minutes = totalMinutes % 60;
-    return minutes === 0 ? `${hours}h` : `${hours}h ${minutes}m`;
-}
-
-function confidencePresentation(confidence: number) {
+function confidencePresentation(confidence: number | null) {
+    if (confidence === null) return { pct: null, label: "Insufficient data" };
     const pct = Math.round(Math.max(0, Math.min(1, confidence)) * 100);
     const label = pct >= 80 ? "Natural behavior" : pct >= 50 ? "Needs review" : "Anomalous pattern";
     return { pct, label };
@@ -88,7 +75,7 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
                 </div>
 
                 <p className="text-xs text-slate-600">
-                    {confidence.label} ({confidence.pct}% human confidence)
+                    {confidence.label}{confidence.pct !== null && ` (${confidence.pct}% human confidence)`}
                 </p>
             </div>
 
@@ -233,6 +220,7 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
                     )}
                 </div>
             </div>
+            <AnalyticsCharts report={report} />
             {/* Вердикты детекторов и список аномалий */}
             <div className="px-5 py-5 sm:px-6">
                 <div className="border-t border-slate-200 pt-4">
@@ -259,7 +247,9 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
                         </div>
                     </div>
 
-                    {allFlags.length === 0 ? (
+                    {report.verdicts.length === 0 ? (
+                        <p className="mt-3 text-sm text-slate-500">Insufficient activity data to assess authenticity.</p>
+                    ) : allFlags.length === 0 ? (
                         <div className="mt-3 flex items-center gap-2 text-sm text-emerald-700">
                             <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
                             <span>

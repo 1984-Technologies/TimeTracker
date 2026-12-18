@@ -267,6 +267,8 @@ mod tests {
                 app_id: "firefox".into(),
                 window_title: None,
                 browser_domain: Some("zoom.us".into()),
+                browser_window_id: None,
+                browser_tab_id: None,
                 browser_title: None,
                 tab_observation: None,
                 embedding_gemma_2: embedding.into(),
