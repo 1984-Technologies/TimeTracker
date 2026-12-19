@@ -250,7 +250,7 @@ export function UserPage() {
               <>
                 <AnalyticsOverview report={analytics.data} />
                 <ActivityTimeline
-                  key={`${userId}:${appliedRange.start}:${appliedRange.end}`}
+                  key={`${userId}:${appliedRange.start}:${appliedRange.end}:${excludedDeviceIds.join(",")}`}
                   intervals={analytics.data.intervals ?? []}
                   inputSamples={analytics.data.input_samples}
                   actions={sourceActions}

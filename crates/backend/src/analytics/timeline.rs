@@ -330,16 +330,15 @@ fn flush_segment(
         });
 
     // Склеиваем соседние сегменты с идентичным состоянием и категорией
-    if let Some(last) = segments.last_mut() {
-        if last.end == start
-            && last.is_idle == state.is_idle
-            && last.context == context
-            && last.category == category
-        {
-            last.end = end;
-            last.buckets.extend(buckets);
-            return;
-        }
+    if let Some(last) = segments.last_mut()
+        && last.end == start
+        && last.is_idle == state.is_idle
+        && last.context == context
+        && last.category == category
+    {
+        last.end = end;
+        last.buckets.extend(buckets);
+        return;
     }
 
     let duration: Duration = (end - start).try_into().unwrap_or(Duration::ZERO);

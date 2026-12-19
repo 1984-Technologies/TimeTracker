@@ -22,10 +22,11 @@ const detectorLabels: Record<string, string> = {
 };
 
 function confidencePresentation(confidence: number | null) {
-    if (confidence === null) return { pct: null, label: "Insufficient data" };
+    if (confidence === null) return { pct: null, label: "Insufficient data", color: "text-slate-600" };
     const pct = Math.round(Math.max(0, Math.min(1, confidence)) * 100);
     const label = pct >= 80 ? "Natural behavior" : pct >= 50 ? "Needs review" : "Anomalous pattern";
-    return { pct, label };
+    const color = pct >= 80 ? "text-emerald-700" : pct >= 50 ? "text-amber-700" : "text-red-700";
+    return { pct, label, color };
 }
 
 export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
@@ -74,7 +75,7 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
                     </div>
                 </div>
 
-                <p className="text-xs text-slate-600">
+                <p className={`text-xs font-medium ${confidence.color}`}>
                     {confidence.label}{confidence.pct !== null && ` (${confidence.pct}% human confidence)`}
                 </p>
             </div>

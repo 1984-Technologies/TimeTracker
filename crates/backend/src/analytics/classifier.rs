@@ -188,7 +188,7 @@ pub(super) fn classify_desktop(app_id: &str, title: Option<&str>) -> ActivityCat
         };
         return ActivityCategory::DeepWork { project };
     }
-    if MESSENGERS_AND_CALLS.contains(&app.as_str()) {
+    if MESSENGERS_AND_CALLS.contains(&app.as_str()) || app.starts_with("org.telegram.desktop.") {
         return ActivityCategory::Communication;
     }
     if MEDIA_AND_GAMES.contains(&app.as_str()) {
@@ -340,6 +340,17 @@ fn extract_workspace_from_title(title: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recognizes_telegram_with_kde_desktop_suffix() {
+        assert_eq!(
+            classify_desktop(
+                "org.telegram.desktop._c4422f620d2949b5c8d521e64eff3926.desktop",
+                None
+            ),
+            ActivityCategory::Communication
+        );
+    }
 
     #[test]
     fn generic_pages_do_not_create_projects_and_repo_links_use_the_repo_name() {

@@ -245,16 +245,13 @@ async fn provision_runtime(
 
 fn runtime_executable(root: &Path) -> Option<PathBuf> {
     let name = format!("llama-server{}", std::env::consts::EXE_SUFFIX);
-    for path in [
+    [
         root.join(&name),
         root.join("bin").join(&name),
         root.join(RUNTIME_DIR).join(&name),
-    ] {
-        if path.is_file() {
-            return Some(path);
-        }
-    }
-    None
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
 }
 
 async fn download(
@@ -283,10 +280,10 @@ async fn download(
     }
     file.sync_all().await?;
     drop(file);
-    if let Err(error) = fs::rename(&partial, destination).await {
-        if !destination.is_file() {
-            return Err(error.into());
-        }
+    if let Err(error) = fs::rename(&partial, destination).await
+        && !destination.is_file()
+    {
+        return Err(error.into());
     }
     Ok(())
 }
