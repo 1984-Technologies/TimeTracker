@@ -1,6 +1,6 @@
 import {
   MAX_BUFFER_BYTES, MAX_MESSAGE_BYTES,
-  type BrowserEvent, type BrowserFamily, type ConnectionState, type Settings,
+  type BrowserEvent, type BrowserFamily, type ConnectionState, type EmbeddingState, type Settings,
 } from "./protocol";
 
 export type Socket = Pick<WebSocket,
@@ -9,6 +9,7 @@ export type Socket = Pick<WebSocket,
 
 export interface ConnectionHooks {
   ready(): void;
+  embeddingsReady?(): void;
   stateChanged(state: ConnectionState): void;
   rejected(): void;
 }
@@ -23,6 +24,25 @@ export class ClientConnection {
   private pendingPing?: string;
   private attempts = 0;
   private pingCount = 0;
+  private embeddingSupport = false;
+  private embeddingStatus?: EmbeddingState;
+
+  get embeddings(): EmbeddingState {
+    if (!this.settings?.embeddings) return "disabled";
+    if (this.state !== "connected") return "waiting";
+    return this.embeddingSupport ? this.embeddingStatus ?? "preparing" : "unsupported";
+  }
+
+  setEmbeddings(enabled: boolean): void {
+    if (!this.settings) return;
+    this.settings = { ...this.settings, embeddings: enabled };
+    this.embeddingStatus = undefined;
+    const socket = this.socket;
+    if (socket && this.state === "connected" && this.embeddingSupport
+      && !this.send({ v: 1, type: "embedding_settings", enabled })) {
+      this.failed(socket);
+    }
+  }
 
   constructor(
     private readonly sourceId: string,
@@ -56,6 +76,8 @@ export class ClientConnection {
     this.retryTimer = undefined;
     const socket = this.socket;
     this.socket = undefined;
+    this.embeddingSupport = false;
+    this.embeddingStatus = undefined;
     this.clearSessionTimers();
     if (socket) {
       socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
@@ -122,7 +144,12 @@ export class ClientConnection {
       clearTimeout(this.handshakeTimer);
       this.handshakeTimer = undefined;
       this.attempts = 0;
+      this.embeddingSupport = message.embeddings === true;
       this.setState("connected");
+      if (this.embeddingSupport && this.settings?.embeddings) {
+        this.setEmbeddings(true);
+        if (this.socket !== socket) return;
+      }
       this.heartbeatTimer = setInterval(() => {
         if (this.pendingPing) { this.failed(socket); return; }
         this.pendingPing = `heartbeat-${++this.pingCount}`;
@@ -130,6 +157,15 @@ export class ClientConnection {
       }, 20_000);
       this.hooks.ready();
       return;
+    }
+    if (this.state === "connected" && this.embeddingSupport && message.type === "embedding_status") {
+      const status = message.status;
+      if (status === "preparing" || status === "ready" || status === "error" || status === "disabled" || status === "unsupported") {
+        const wasReady = this.embeddingStatus === "ready";
+        this.embeddingStatus = status;
+        if (status === "ready" && !wasReady && this.settings?.embeddings) this.hooks.embeddingsReady?.();
+        return;
+      }
     }
     if (this.state === "connected" && typeof message.id === "string" && message.id.length > 0) {
       if (message.type === "ping") {

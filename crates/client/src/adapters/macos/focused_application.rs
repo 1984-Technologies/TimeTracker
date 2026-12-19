@@ -95,6 +95,7 @@ impl FocusedApplicationAdapter {
             output,
             OffsetDateTime::now_utc(),
             ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![],
                 app_id: window.app_id.clone(),
                 title: window.title.clone(),
             },

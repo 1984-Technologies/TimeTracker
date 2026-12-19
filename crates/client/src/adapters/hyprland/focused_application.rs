@@ -168,6 +168,7 @@ struct Window {
 impl Window {
     fn observation(&self) -> ObservationKind {
         ObservationKind::FocusedApplicationChanged {
+            embedding_gemma_2: vec![],
             app_id: self.class.clone(),
             title: self.title.clone(),
         }
@@ -224,6 +225,7 @@ mod tests {
         assert_eq!(
             parse_window(json, true).unwrap().observation(),
             ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![],
                 app_id: "terminal".into(),
                 title: Some("one,two".into())
             }
@@ -231,6 +233,7 @@ mod tests {
         assert_eq!(
             parse_window(json, false).unwrap().observation(),
             ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![],
                 app_id: "terminal".into(),
                 title: None
             }
@@ -238,6 +241,7 @@ mod tests {
         assert_eq!(
             parse_window(b"{}", true).unwrap().observation(),
             ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![],
                 app_id: String::new(),
                 title: None
             }
@@ -299,6 +303,7 @@ mod tests {
             assert_eq!(
                 event.kind,
                 ObservationKind::FocusedApplicationChanged {
+                    embedding_gemma_2: vec![],
                     app_id: class.into(),
                     title: title.map(Into::into)
                 }

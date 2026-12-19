@@ -240,6 +240,7 @@ async fn registration_and_collection(
     run_collection(
         adapters,
         auth,
+        state.browser_manager.embeddings(),
         async move {
             let _ = shutdown.wait_for(|stopping| *stopping).await;
             Ok(())
@@ -289,7 +290,8 @@ pub fn run() -> Result<(), ClientError> {
         .collect();
     let pairing = Arc::new(PairingTokenStore::load()?);
     let browser_manager = BrowserAdapterManager::new(browser_addr, browser_origins)
-        .with_pairing(Arc::clone(&pairing));
+        .with_pairing(Arc::clone(&pairing))
+        .with_embeddings();
     let state = DesktopState {
         url,
         qr_svg,

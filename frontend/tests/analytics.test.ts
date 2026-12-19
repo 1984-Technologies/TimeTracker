@@ -109,3 +109,17 @@ test("application activity is split into normalized 15-minute buckets and exclud
   assert.ok(Math.abs(Number(chart.buckets[1][codeSeries.key]) - 71.4286) < 0.01);
   assert.ok(Math.abs(Number(chart.buckets[1][browserSeries.key]) - 28.5714) < 0.01);
 });
+
+test("heartbeats expire and a browser listener alone is not a live sensor", () => {
+  const browserHeartbeat = action(1, "2026-01-01T10:00:00.000Z", {
+    SensorHeartbeat: { observation_type: "BrowserActivity" },
+  });
+  const listener = action(2, "2026-01-01T09:59:55.000Z", {
+    AdapterStatus: {
+      adapter_id: "browser.manager", observation_type: "BrowserActivity", status: "Available",
+    },
+  });
+  assert.equal(deriveSensorStatuses([listener], Date.parse("2026-01-01T10:00:05Z"))[0]?.available, false);
+  assert.equal(deriveSensorStatuses([listener, browserHeartbeat], Date.parse("2026-01-01T10:00:05Z"))[0]?.available, true);
+  assert.equal(deriveSensorStatuses([listener, browserHeartbeat], Date.parse("2026-01-01T10:01:31Z"))[0]?.available, false);
+});

@@ -133,6 +133,17 @@ async fn seed_scenario(
         .execute(pool)
         .await?;
 
+    if let (Some(first), Some(last)) = (
+        events.iter().map(|event| event.occurred_at).min(),
+        events.iter().map(|event| event.occurred_at).max(),
+    ) {
+        let mut at = first;
+        while at <= last {
+            events.push(make_event(at, EventKind::Heartbeat));
+            at += time::Duration::seconds(30);
+        }
+        events.sort_by_key(|event| event.occurred_at);
+    }
     for ev in &mut events {
         ev.device_id = device_id;
     }
@@ -177,6 +188,7 @@ fn build_jiggler_events(now: OffsetDateTime) -> Vec<Event> {
         make_event(
             start + Duration::seconds(1),
             EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![],
                 app_id: "jetbrains-rustrover".into(),
                 title: Some("TimeTracker – main.rs".into()),
             }),
@@ -209,6 +221,7 @@ fn build_bezier_bot_events(now: OffsetDateTime) -> Vec<Event> {
         make_event(
             start + Duration::seconds(1),
             EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![],
                 app_id: "org.mozilla.firefox".into(),
                 title: Some(
                     "1984-technologies/timetracker: Pull Requests — Mozilla Firefox".into(),
@@ -251,6 +264,7 @@ fn build_replay_bot_events(now: OffsetDateTime) -> Vec<Event> {
         make_event(
             start + Duration::seconds(1),
             EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![],
                 app_id: "code".into(),
                 title: Some("lib.rs — TimeTracker — Visual Studio Code".into()),
             }),
@@ -293,6 +307,7 @@ fn build_mixed_shift_events(now: OffsetDateTime) -> Vec<Event> {
         make_event(
             start + Duration::seconds(1),
             EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![],
                 app_id: "jetbrains-rustrover".into(),
                 title: Some("TimeTracker – fitts.rs".into()),
             }),
@@ -322,6 +337,7 @@ fn build_mixed_shift_events(now: OffsetDateTime) -> Vec<Event> {
     events.push(make_event(
         bot_switch,
         EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+            embedding_gemma_2: vec![],
             app_id: "org.mozilla.firefox".into(),
             title: Some("Documentation - Rust — Mozilla Firefox".into()),
         }),
@@ -361,6 +377,7 @@ fn build_noisy_bot_events(now: OffsetDateTime) -> Vec<Event> {
         make_event(
             start + Duration::seconds(1),
             EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![],
                 app_id: "code".into(),
                 title: Some("worker.rs — TimeTracker — Visual Studio Code".into()),
             }),
@@ -431,6 +448,7 @@ fn build_real_dev_events(now: OffsetDateTime) -> Vec<Event> {
         events.push(make_event(
             start + Duration::minutes(offset_min),
             EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![],
                 app_id: app_id.to_owned(),
                 title: title.map(str::to_owned),
             }),
@@ -592,6 +610,7 @@ fn build_noisy_wander_mixed_events(now: OffsetDateTime) -> Vec<Event> {
         make_event(
             start + Duration::seconds(1),
             EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![],
                 app_id: "jetbrains-rustrover".into(),
                 title: Some("TimeTracker – analytics.rs".into()),
             }),
@@ -605,6 +624,7 @@ fn build_noisy_wander_mixed_events(now: OffsetDateTime) -> Vec<Event> {
     events.push(make_event(
         bot_start,
         EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+            embedding_gemma_2: vec![],
             app_id: "org.mozilla.firefox".into(),
             title: Some("GitHub · 1984-technologies/timetracker — Mozilla Firefox".into()),
         }),
@@ -640,6 +660,7 @@ fn build_noisy_wander_mixed_events(now: OffsetDateTime) -> Vec<Event> {
     events.push(make_event(
         bot_end,
         EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+            embedding_gemma_2: vec![],
             app_id: "jetbrains-rustrover".into(),
             title: Some("TimeTracker – charts.rs".into()),
         }),
@@ -657,6 +678,7 @@ fn build_short_session_events(now: OffsetDateTime) -> Vec<Event> {
         make_event(
             start + Duration::seconds(1),
             EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![],
                 app_id: "jetbrains-rustrover".into(),
                 title: Some("TimeTracker – main.rs".into()),
             }),

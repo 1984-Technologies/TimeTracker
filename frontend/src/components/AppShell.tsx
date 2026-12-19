@@ -1,8 +1,23 @@
-import { clearSession } from "../session";
+import { useState } from "react";
+import { logout } from "../api";
 import { Clock3 } from "lucide-react";
 import { Link, Outlet } from "react-router-dom";
 
 export function AppShell() {
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState("");
+
+  async function signOut() {
+    setSigningOut(true);
+    setSignOutError("");
+    try {
+      await logout();
+    } catch {
+      setSignOutError("Could not sign out. Try again.");
+      setSigningOut(false);
+    }
+  }
+
   return (
     <div className="min-h-screen bg-canvas text-ink">
       <header className="border-b border-black/5 bg-white/70 backdrop-blur">
@@ -17,11 +32,12 @@ export function AppShell() {
           </Link>
           <nav className="flex flex-wrap items-center gap-4 text-sm" aria-label="Main navigation">
             <Link to="/">Team</Link><Link to="/devices">Link Device</Link><Link to="/admins">Admins</Link>
-            <button onClick={clearSession} className="auth-secondary">Sign out</button>
+            <button onClick={signOut} disabled={signingOut} className="auth-secondary">Sign out</button>
           </nav>
         </div>
       </header>
       <main className="mx-auto max-w-7xl px-5 py-10 sm:px-8 sm:py-14">
+        {signOutError && <p className="mb-4 text-sm text-red-700" role="alert">{signOutError}</p>}
         <Outlet />
       </main>
     </div>

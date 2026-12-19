@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::analytics::{AnalyticsEngine, AnalyticsError, AnalyticsReport};
+use crate::analytics::{
+    ActivityLabel, AnalyticsEngine, AnalyticsError, AnalyticsReport, ClassifierMode, TabObservation,
+};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use timetracker_model::{AdapterStatus, DeviceId, EventId, ObservationType, UserId};
@@ -39,6 +41,9 @@ pub enum UserActionKind {
     CollectorStarted,
     CollectorStopped,
     Heartbeat,
+    SensorHeartbeat {
+        observation_type: ObservationType,
+    },
     IdleChanged {
         idle: bool,
     },
@@ -86,14 +91,17 @@ impl DashboardService {
         &self,
         user_id: UserId,
         range: TimeRange,
+        mode: ClassifierMode,
     ) -> Result<AnalyticsReport, BackendError> {
-        self.user_analytics_filtered(user_id, range, None).await
+        self.user_analytics_filtered(user_id, range, mode, None)
+            .await
     }
 
     pub async fn user_analytics_filtered(
         &self,
         user_id: UserId,
         range: TimeRange,
+        mode: ClassifierMode,
         excluded_devices: Option<&HashSet<DeviceId>>,
     ) -> Result<AnalyticsReport, BackendError> {
         range.validate()?;
@@ -103,12 +111,62 @@ impl DashboardService {
         })?;
 
         engine
-            .analyze_user_filtered(user_id, range.start, range.end, excluded_devices)
+            .analyze_user_filtered(user_id, range.start, range.end, mode, excluded_devices)
             .await
             .map_err(|err| match err {
                 AnalyticsError::InvalidRange(msg) => BackendError::Validation(msg),
                 AnalyticsError::Source(msg) => BackendError::Internal(msg),
             })
+    }
+
+    pub async fn set_app_rule(
+        &self,
+        user_id: UserId,
+        app_id: &str,
+        label: Option<ActivityLabel>,
+    ) -> Result<(), BackendError> {
+        let app_id = app_id.trim();
+        if app_id.is_empty() || app_id.len() > 512 || app_id.chars().any(char::is_control) {
+            return Err(BackendError::Validation("Invalid app identifier".into()));
+        }
+        if label == Some(ActivityLabel::Idle) {
+            return Err(BackendError::Validation("Idle is a sensor state".into()));
+        }
+        let engine = self
+            .analytics
+            .as_ref()
+            .ok_or_else(|| BackendError::Internal("analytics engine is not configured".into()))?;
+        engine
+            .set_app_rule(user_id, app_id, label)
+            .await
+            .map_err(|err| BackendError::Internal(err.to_string()))
+    }
+
+    pub async fn set_tab_correction(
+        &self,
+        user_id: UserId,
+        observation: TabObservation,
+        label: Option<ActivityLabel>,
+    ) -> Result<(), BackendError> {
+        if label == Some(ActivityLabel::Idle) {
+            return Err(BackendError::Validation(
+                "Idle is a sensor state, not a tab label".into(),
+            ));
+        }
+        let engine = self
+            .analytics
+            .as_ref()
+            .ok_or_else(|| BackendError::Internal("analytics engine is not configured".into()))?;
+        if !engine
+            .set_tab_correction(user_id, observation, label)
+            .await
+            .map_err(|err| BackendError::Internal(err.to_string()))?
+        {
+            return Err(BackendError::NotFound(
+                "Browser tab observation was not found".into(),
+            ));
+        }
+        Ok(())
     }
 
     pub async fn list_users(&self) -> Result<Vec<UserSummary>, BackendError> {

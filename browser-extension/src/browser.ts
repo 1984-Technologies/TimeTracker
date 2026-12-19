@@ -10,6 +10,7 @@ export interface Tab {
   windowId: number;
   active: boolean;
   title?: string;
+  url?: string;
   incognito?: boolean;
 }
 
@@ -31,7 +32,7 @@ export interface ExtensionApi {
     get(id: number): Promise<Tab>;
     query(query: { active: boolean; windowId: number }): Promise<Tab[]>;
     onActivated: Listener<[{ tabId: number; windowId: number }]>;
-    onUpdated: Listener<[number, { title?: string }, Tab]>;
+    onUpdated: Listener<[number, { title?: string; url?: string }, Tab]>;
     onRemoved: Listener<[number, { windowId: number; isWindowClosing: boolean }]>;
     onReplaced: Listener<[number, number]>;
     onAttached: Listener<[number, { newWindowId: number }]>;

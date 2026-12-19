@@ -49,6 +49,7 @@ pub struct BrowserAdapterManager {
     pub bind_addr: SocketAddr,
     pub allowed_origins: Vec<String>,
     pairing: Option<Arc<PairingTokenStore>>,
+    embeddings: Option<Arc<crate::embedding_runtime::ManagedEmbeddings>>,
     sessions: Sessions,
 }
 
@@ -58,6 +59,7 @@ impl BrowserAdapterManager {
             bind_addr,
             allowed_origins,
             pairing: None,
+            embeddings: None,
             sessions: Arc::default(),
         }
     }
@@ -65,6 +67,17 @@ impl BrowserAdapterManager {
     pub fn with_pairing(mut self, pairing: Arc<PairingTokenStore>) -> Self {
         self.pairing = Some(pairing);
         self
+    }
+
+    #[cfg(feature = "desktop-ui")]
+    pub(crate) fn with_embeddings(mut self) -> Self {
+        self.embeddings = Some(Arc::default());
+        self
+    }
+
+    #[cfg(feature = "desktop-ui")]
+    pub(crate) fn embeddings(&self) -> Option<Arc<crate::embedding_runtime::ManagedEmbeddings>> {
+        self.embeddings.clone()
     }
 
     pub fn connected_browsers(&self) -> Vec<&'static str> {
@@ -84,6 +97,7 @@ impl BrowserAdapterManager {
         allowed_origins: Arc<Vec<String>>,
         expected_token: String,
         sessions: Sessions,
+        embeddings: Option<Arc<crate::embedding_runtime::ManagedEmbeddings>>,
         output: mpsc::Sender<AdapterOutput>,
     ) -> Result<(), ClientError> {
         #[allow(clippy::result_large_err)]
@@ -160,7 +174,10 @@ impl BrowserAdapterManager {
             previous.stop.send_replace(true);
         }
         let result = async {
-            let ready = serde_json::json!({"v":1,"type":"ready"});
+            let mut ready = serde_json::json!({"v":1,"type":"ready"});
+            if embeddings.is_some() {
+                ready["embeddings"] = serde_json::Value::Bool(true);
+            }
             tokio::time::timeout(
                 Duration::from_secs(2),
                 socket.send(Message::text(ready.to_string())),
@@ -175,6 +192,7 @@ impl BrowserAdapterManager {
                 session.browser = Some(browser);
             }
             BrowserSessionAdapter::new(source_id.clone(), socket)
+                .with_embeddings(embeddings)
                 .run(output, stopped)
                 .await
         }
@@ -267,9 +285,10 @@ impl DesktopAdapter for BrowserAdapterManager {
                     let expected_token = token.borrow().clone();
                     let sessions = Arc::clone(&sessions);
                     let output = output.clone();
+                    let embeddings = self.embeddings.clone();
                     tasks.spawn(async move {
                         // Peer payloads, including credentials and titles, are never logged.
-                        let _ = Self::handle_connection(stream, allowed, expected_token, sessions, output).await;
+                        let _ = Self::handle_connection(stream, allowed, expected_token, sessions, embeddings, output).await;
                     });
                 }
             }

@@ -54,6 +54,7 @@ async fn main() -> Result<(), timetracker_client::ClientError> {
                 Some(AdapterOutput::Status { adapter_id, observation_type, status }) => {
                     println!("[STATUS] {adapter_id} ({observation_type:?}): {status:?}")
                 }
+                Some(AdapterOutput::SensorHeartbeat(kind)) => println!("[HEARTBEAT] {kind:?}"),
                 None => break,
             }
         }

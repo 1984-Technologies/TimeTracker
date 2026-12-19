@@ -1,0 +1,198 @@
+[
+  {
+    "url": "https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html",
+    "domain": "doc.rust-lang.org",
+    "title": "What is Ownership? - The Rust Programming Language",
+    "label": "Deep Work",
+    "lang": "EN"
+  },
+  {
+    "url": "https://docs.python.org/3/tutorial/errors.html",
+    "domain": "docs.python.org",
+    "title": "8. Errors and Exceptions — Python 3.15.3 documentation",
+    "label": "Deep Work",
+    "lang": "EN"
+  },
+  {
+    "url": "https://www.postgresql.org/docs/current/indexes-intro.html",
+    "domain": "www.postgresql.org",
+    "title": "PostgreSQL: Documentation: 19: 11.1. Introduction",
+    "label": "Deep Work",
+    "lang": "EN"
+  },
+  {
+    "url": "https://www.kernel.org/doc/html/latest/process/submitting-patches.html",
+    "domain": "www.kernel.org",
+    "title": "Submitting patches: the essential guide to getting your code into the kernel — The Linux Kernel  documentation",
+    "label": "Deep Work",
+    "lang": "EN"
+  },
+  {
+    "url": "https://postgrespro.ru/docs/postgresql/current/indexes-intro",
+    "domain": "postgrespro.ru",
+    "title": "Компания Postgres Professional",
+    "label": "Deep Work",
+    "lang": "RU"
+  },
+  {
+    "url": "https://learn.javascript.ru/async-await",
+    "domain": "learn.javascript.ru",
+    "title": "Async/await",
+    "label": "Deep Work",
+    "lang": "RU"
+  },
+  {
+    "url": "https://discourse.llvm.org/t/rfc-a-code-style-for-tablegen/59934",
+    "domain": "discourse.llvm.org",
+    "title": "Not enough \"Trust Level\" to create new topic via email - Feedback - LLVM Discussion Forums",
+    "label": "Communication",
+    "lang": "EN"
+  },
+  {
+    "url": "https://support.google.com/mail/answer/6588?hl=en",
+    "domain": "support.google.com",
+    "title": "Send or unsend Gmail messages - Computer - Gmail Help",
+    "label": "Communication",
+    "lang": "EN"
+  },
+  {
+    "url": "https://support.google.com/mail/answer/6588?hl=ru",
+    "domain": "support.google.com",
+    "title": "Как отправить письмо и отменить отправку в Gmail - Компьютер - Cправка - Gmail",
+    "label": "Communication",
+    "lang": "RU"
+  },
+  {
+    "url": "https://support.google.com/calendar/answer/37161?hl=ru",
+    "domain": "support.google.com",
+    "title": "Как пригласить гостей на мероприятие в Google Календаре - Компьютер - Cправка - Google Календарь",
+    "label": "Communication",
+    "lang": "RU"
+  },
+  {
+    "url": "https://store.steampowered.com/app/1245620/ELDEN_RING/",
+    "domain": "store.steampowered.com",
+    "title": "ELDEN RING on Steam",
+    "label": "Distraction",
+    "lang": "EN"
+  },
+  {
+    "url": "https://www.pokemon.com/us/pokedex/pikachu",
+    "domain": "www.pokemon.com",
+    "title": "Pikachu | Pokédex",
+    "label": "Distraction",
+    "lang": "EN"
+  },
+  {
+    "url": "https://www.nintendo.com/us/store/products/super-mario-odyssey-switch/",
+    "domain": "www.nintendo.com",
+    "title": "Super Mario Odyssey™ for Nintendo Switch - Nintendo Official Site",
+    "label": "Distraction",
+    "lang": "EN"
+  },
+  {
+    "url": "https://www.rottentomatoes.com/m/the_super_mario_bros_movie",
+    "domain": "www.rottentomatoes.com",
+    "title": "The Super Mario Bros. Movie | Rotten Tomatoes",
+    "label": "Distraction",
+    "lang": "EN"
+  },
+  {
+    "url": "https://store.steampowered.com/app/730/CounterStrike_2/?l=russian",
+    "domain": "store.steampowered.com",
+    "title": "Counter-Strike 2 в Steam",
+    "label": "Distraction",
+    "lang": "RU"
+  },
+  {
+    "url": "https://store.steampowered.com/app/413150/Stardew_Valley/?l=russian",
+    "domain": "store.steampowered.com",
+    "title": "Stardew Valley в Steam",
+    "label": "Distraction",
+    "lang": "RU"
+  },
+  {
+    "url": "https://policies.google.com/privacy?hl=en",
+    "domain": "policies.google.com",
+    "title": "Privacy Policy – Privacy & Terms – Google",
+    "label": "Uncategorized",
+    "lang": "EN"
+  },
+  {
+    "url": "https://www.mozilla.org/en-US/privacy/websites/",
+    "domain": "www.mozilla.org",
+    "title": "Websites, Communications & Cookies Privacy Notice — Mozilla",
+    "label": "Uncategorized",
+    "lang": "EN"
+  },
+  {
+    "url": "https://www.apple.com/legal/privacy/en-ww/",
+    "domain": "www.apple.com",
+    "title": "Legal - Apple Privacy Policy - Apple",
+    "label": "Uncategorized",
+    "lang": "EN"
+  },
+  {
+    "url": "https://www.iana.org/domains/reserved",
+    "domain": "www.iana.org",
+    "title": "IANA-managed Reserved Domains",
+    "label": "Uncategorized",
+    "lang": "EN"
+  },
+  {
+    "url": "https://policies.google.com/privacy?hl=ru",
+    "domain": "policies.google.com",
+    "title": "Политика конфиденциальности – Политика конфиденциальности и Условия использования – Google",
+    "label": "Uncategorized",
+    "lang": "RU"
+  },
+  {
+    "url": "https://www.mozilla.org/ru/privacy/websites/",
+    "domain": "www.mozilla.org",
+    "title": "Уведомление об использовании конфиденциальной информации в отношении веб-сайтов, способов коммуникации и файлов cookie — Mozilla",
+    "label": "Uncategorized",
+    "lang": "RU"
+  },
+  {
+    "url": "https://yandex.ru/legal/confidential/",
+    "domain": "yandex.ru",
+    "title": "Политика конфиденциальности",
+    "label": "Uncategorized",
+    "lang": "RU"
+  },
+  {
+    "url": "https://www.apple.com/ru/legal/privacy/ru/",
+    "domain": "www.apple.com",
+    "title": "Политика конфиденциальности Apple - Apple",
+    "label": "Uncategorized",
+    "lang": "RU"
+  },
+  {
+    "url": "https://learn.javascript.ru/promise-basics",
+    "domain": "learn.javascript.ru",
+    "title": "Промисы",
+    "label": "Deep Work",
+    "lang": "RU"
+  },
+  {
+    "url": "https://support.google.com/calendar/answer/37161?hl=en",
+    "domain": "support.google.com",
+    "title": "Invite people to your Google Calendar event - Computer - Google Calendar Help",
+    "label": "Communication",
+    "lang": "EN"
+  },
+  {
+    "url": "https://support.google.com/chat/answer/7659784?hl=ru",
+    "domain": "support.google.com",
+    "title": "О чат-группах - Cправка - Google Chat",
+    "label": "Communication",
+    "lang": "RU"
+  },
+  {
+    "url": "https://kanobu.ru/games/the-witcher-3-wild-hunt/",
+    "domain": "kanobu.ru",
+    "title": "The Witcher 3: Wild Hunt – обзоры и оценки, описание, даты выхода DLC, официальный сайт игры",
+    "label": "Distraction",
+    "lang": "RU"
+  }
+]

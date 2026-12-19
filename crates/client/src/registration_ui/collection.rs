@@ -67,6 +67,7 @@ fn remember_first_error(first_error: &mut Option<ClientError>, result: Result<()
 pub(super) async fn run_collection<Shutdown, OnStopping>(
     adapters: Vec<Box<dyn DesktopAdapter>>,
     auth: Arc<ClientAuthService>,
+    embeddings: Option<Arc<crate::embedding_runtime::ManagedEmbeddings>>,
     shutdown_signal: Shutdown,
     on_stopping: OnStopping,
 ) -> Result<(), ClientError>
@@ -74,11 +75,14 @@ where
     Shutdown: Future<Output = Result<(), ClientError>> + Send,
     OnStopping: FnOnce(),
 {
-    let event_service = Arc::new(ClientEventService::new(
-        auth.device_id(),
-        Arc::new(EventQueue::new()),
-        GrpcUploadClient::new(grpc_server_uri())?,
-    ));
+    let event_service = Arc::new(
+        ClientEventService::new(
+            auth.device_id(),
+            Arc::new(EventQueue::new()),
+            GrpcUploadClient::new(grpc_server_uri())?,
+        )
+        .with_embeddings(embeddings),
+    );
     run_services(
         adapters,
         event_service,
