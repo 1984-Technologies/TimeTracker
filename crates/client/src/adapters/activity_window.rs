@@ -313,7 +313,7 @@ fn analyze_stroke(
             16.0
         }
     } else {
-        24.0
+        96.0
     };
 
     // Формула Шеннона (MacKenzie, 1992): ID_e = log2(A / W_e + 1), TP = ID_e / MT
@@ -321,8 +321,10 @@ fn analyze_stroke(
     let throughput_bps = id_e / total_sec;
     let straightness_ratio = (path_length / amplitude).max(1.0);
 
-    // 4. Согласованность финального вектора доводки с основным вектором подхода
-    let tail_anchor = stroke[stroke.len().saturating_sub(2)];
+    // 4. Согласованность финального вектора доводки (последние ~25%, но не меньше 2 шагов назад)
+    // с основным вектором подхода, чтобы микро-откат после перелёта не обнулял alignment.
+    let tail_back = (stroke.len() / 4).max(3);
+    let tail_anchor = stroke[stroke.len().saturating_sub(tail_back)];
     let tail_dx = last.x - tail_anchor.x;
     let tail_dy = last.y - tail_anchor.y;
     let tail_len = hypot(tail_dx, tail_dy);
@@ -591,6 +593,69 @@ mod tests {
             kin.mean_straightness_ratio_bps <= 10200,
             "expected smoothed straightness <= 1.02 (10200 bps), got {}",
             kin.mean_straightness_ratio_bps
+        );
+    }
+
+    #[test]
+    fn does_not_inflate_throughput_on_fast_unclicked_touchpad_flick() {
+        let mut window = ActivityWindow::default();
+        // Быстрый некликовый свайп на 800px за 150мс
+        let points = [
+            (0, 100, 100),
+            (25, 320, 104),
+            (50, 560, 108),
+            (80, 720, 105),
+            (115, 840, 102),
+            (150, 900, 100),
+        ];
+
+        for (ms, x, y) in points {
+            window.record(&obs_at(ms, ObservationKind::MouseMoved { x, y }));
+        }
+
+        let ObservationKind::MouseKeyboardActivitySummary { kinematics, .. } =
+            window.summary_and_reset(Duration::from_secs(10))
+        else {
+            panic!("expected summary");
+        };
+
+        let kin = kinematics.expect("kinematics must be extracted");
+        assert!(
+            kin.mean_throughput_mbps < 25_000,
+            "expected unclicked flick TP < 25 bps, got {} mbps",
+            kin.mean_throughput_mbps
+        );
+    }
+
+    #[test]
+    fn does_not_penalize_human_overshoot_correction_in_terminal_alignment() {
+        let mut window = ActivityWindow::default();
+        // Движение на 400px с небольшим перелётом (403px) и микро-откатом на 3px в последней точке
+        let points = [
+            (0, 100, 100),
+            (40, 220, 105),
+            (80, 340, 108),
+            (140, 410, 104),
+            (210, 470, 102),
+            (260, 503, 100),
+            (310, 500, 100),
+        ];
+
+        for (ms, x, y) in points {
+            window.record(&obs_at(ms, ObservationKind::MouseMoved { x, y }));
+        }
+
+        let ObservationKind::MouseKeyboardActivitySummary { kinematics, .. } =
+            window.summary_and_reset(Duration::from_secs(10))
+        else {
+            panic!("expected summary");
+        };
+
+        let kin = kinematics.expect("kinematics must be extracted");
+        assert!(
+            kin.approach_angle_alignment_bps >= 7_000,
+            "expected overshoot pullback to keep alignment >= 0.70, got {} bps",
+            kin.approach_angle_alignment_bps
         );
     }
 }

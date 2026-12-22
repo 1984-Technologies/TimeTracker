@@ -407,12 +407,12 @@ export function AuthenticityCharts({
                         />
                         <KinematicHistogramCard
                             title="Fitts' throughput (bps)"
-                            subtitle="Human norm: 1.5–18.0 bps"
+                            subtitle="Human norm: 1.5–25.0 bps"
                             bins={kinematicDistributions.throughput_bins}
                         />
                         <KinematicHistogramCard
                             title="Trajectory straightness (L / A)"
-                            subtitle="Human norm: 1.02–1.25"
+                            subtitle="Human norm: 1.005–1.25"
                             bins={kinematicDistributions.straightness_bins}
                         />
                         <KinematicHistogramCard

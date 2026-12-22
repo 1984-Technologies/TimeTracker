@@ -132,8 +132,16 @@ impl AuthenticityDetector for FittsKinematicDetector {
                 });
             }
 
-            // 3. Неестественно прямые траектории (L / A < 1.02)
-            if mean_straightness < 1.02 {
+            let has_other_kinematic_anomaly = is_symmetric
+                || is_low_tp_variance
+                || mean_alignment < 0.30
+                || mean_hover_ms.is_some_and(|h| h < 10.0);
+
+            // 3. Неестественно прямые траектории: идеальная прямая (< 1.005) — жёсткий признак синтетики сам по себе;
+            // зона 1.005..1.02 встречается на тачпадах, поэтому требует подтверждения другой аномалией кинематики.
+            let is_straight_synthetic = mean_straightness < 1.005
+                || (mean_straightness < 1.02 && has_other_kinematic_anomaly);
+            if is_straight_synthetic {
                 window_anomalous = true;
                 raw_flags.push(AnomalyFlag {
                     start: win_start,
@@ -148,7 +156,10 @@ impl AuthenticityDetector for FittsKinematicDetector {
             // 4. Отсутствие паузы зрительной доводки перед кликами, подтвержденное кинематикой
             if let Some(hover_ms) = mean_hover_ms
                 && hover_ms < 10.0
-                && (mean_straightness < 1.03 || is_symmetric || mean_alignment < 0.30)
+                && (mean_straightness < 1.015
+                    || is_symmetric
+                    || mean_alignment < 0.30
+                    || is_low_tp_variance)
             {
                 window_anomalous = true;
                 raw_flags.push(AnomalyFlag {
@@ -174,10 +185,10 @@ impl AuthenticityDetector for FittsKinematicDetector {
                 });
             }
 
-            // 6. Сверхчеловеческая пропускная способность: либо явный телепорт (> 25 бит/с),
-            // либо быстрые перелёты (> 8 бит/с) в сочетании с синтетической прямотой или симметричным Безье
-            let is_superhuman_tp =
-                mean_tp > 25.0 || (mean_tp > 8.0 && (mean_straightness < 1.03 || is_symmetric));
+            // 6. Сверхчеловеческая пропускная способность: либо явный телепорт (> 35 бит/с),
+            // либо быстрые перелёты (> 8 бит/с) в сочетании с синтетической прямотой, Безье или нулевой дисперсией TP
+            let is_superhuman_tp = mean_tp > 35.0
+                || (mean_tp > 8.0 && (is_symmetric || is_straight_synthetic || is_low_tp_variance));
             if is_superhuman_tp {
                 window_anomalous = true;
                 raw_flags.push(AnomalyFlag {
@@ -206,8 +217,13 @@ impl AuthenticityDetector for FittsKinematicDetector {
             let infected_ratio =
                 (infected_indices.len() as f64 / samples.len() as f64).clamp(0.0, 1.0);
 
-            if distinct_codes.len() >= 2 && infected_ratio >= 0.5 {
+            if distinct_codes.len() >= 2 && infected_ratio >= 0.45 {
                 0.0
+            } else if distinct_codes.len() == 1 {
+                // Одиночный флаг: плавно штрафует короткий выброс, но гарантированно роняет
+                // продолжительную синтетику (>= 50% смены -> <= 22%, >= 70% -> 0%).
+                let severity_penalty = (0.15 + 1.25 * infected_ratio).clamp(0.0, 1.0);
+                (1.0 - severity_penalty).clamp(0.0, 1.0)
             } else {
                 // Базовый штраф за доказанную синтетику + штраф за число нарушенных законов + доля смены
                 let severity_penalty =
@@ -551,5 +567,237 @@ mod tests {
 
         assert_eq!(verdict.human_confidence, 1.0);
         assert!(verdict.flags.is_empty());
+    }
+
+    #[test]
+    fn does_not_false_positive_on_high_sensitivity_touchpad() {
+        // Прямые быстрые свайпы на чувствительном тачпаде (L/A 1.010..1.018, TP 12..24 бит/с),
+        // но с живой асимметрией скорости, дисперсией TP, паузой перед кликом и нормальным alignment.
+        let buckets: Vec<InputBucket> = (0..12)
+            .map(|i| {
+                bucket(
+                    1000 + (i as i64) * 10,
+                    KinematicFeatures {
+                        trajectory_count: 4,
+                        mean_throughput_bps: 12.0 + (i % 5) as f64 * 3.0,
+                        throughput_variance: 3.5 + (i % 3) as f64 * 0.8,
+                        mean_velocity_asymmetry: 0.26 + (i % 4) as f64 * 0.04,
+                        mean_straightness_ratio: 1.010 + (i % 5) as f64 * 0.002,
+                        mean_pre_click_hover_ms: 45.0 + (i % 4) as f64 * 20.0,
+                        approach_angle_alignment: 0.65 + (i % 3) as f64 * 0.05,
+                    },
+                )
+            })
+            .collect();
+
+        let seg = ActivitySegment {
+            start: ts(1000),
+            end: ts(1120),
+            is_idle: false,
+            context: None,
+            category: ActivityCategory::DeepWork { project: None },
+            buckets,
+        };
+
+        let verdict = FittsKinematicDetector::default()
+            .evaluate(&[seg])
+            .expect("verdict must be produced");
+
+        assert_eq!(verdict.human_confidence, 1.0);
+        assert!(verdict.flags.is_empty());
+    }
+
+    #[test]
+    fn still_catches_ideal_straight_line_bot_even_with_faked_asymmetry() {
+        // Бот с подделанной асимметрией, паузой и разбросом, но идеальной прямой L/A < 1.005
+        let buckets: Vec<InputBucket> = (0..10)
+            .map(|i| {
+                bucket(
+                    1000 + (i as i64) * 10,
+                    KinematicFeatures {
+                        trajectory_count: 4,
+                        mean_throughput_bps: 4.5 + (i % 4) as f64 * 0.8,
+                        throughput_variance: 1.2 + (i % 3) as f64 * 0.3,
+                        mean_velocity_asymmetry: 0.30 + (i % 4) as f64 * 0.03,
+                        mean_straightness_ratio: 1.000 + (i % 3) as f64 * 0.001,
+                        mean_pre_click_hover_ms: 70.0 + (i % 3) as f64 * 15.0,
+                        approach_angle_alignment: 0.72,
+                    },
+                )
+            })
+            .collect();
+
+        let seg = ActivitySegment {
+            start: ts(1000),
+            end: ts(1100),
+            is_idle: false,
+            context: None,
+            category: ActivityCategory::DeepWork { project: None },
+            buckets,
+        };
+
+        let verdict = FittsKinematicDetector::default()
+            .evaluate(&[seg])
+            .expect("verdict must be produced");
+
+        assert_eq!(verdict.human_confidence, 0.0);
+        assert!(
+            verdict
+                .flags
+                .iter()
+                .any(|f| f.code == "unnaturally_straight_trajectories")
+        );
+    }
+
+    #[test]
+    fn still_catches_teleport_bot_without_clicks() {
+        let buckets: Vec<InputBucket> = (0..10)
+            .map(|i| InputBucket {
+                occurred_at: ts(1000 + (i as i64) * 10),
+                duration: Duration::from_secs(10),
+                keypress_count: 0,
+                mouse_click_count: 0,
+                mouse_move_count: 25,
+                kinematics: Some(KinematicFeatures {
+                    trajectory_count: 4,
+                    mean_throughput_bps: 42.0,
+                    throughput_variance: 4.0,
+                    mean_velocity_asymmetry: 0.31,
+                    mean_straightness_ratio: 1.08,
+                    mean_pre_click_hover_ms: 0.0,
+                    approach_angle_alignment: 0.72,
+                }),
+            })
+            .collect();
+
+        let seg = ActivitySegment {
+            start: ts(1000),
+            end: ts(1100),
+            is_idle: false,
+            context: None,
+            category: ActivityCategory::DeepWork { project: None },
+            buckets,
+        };
+
+        let verdict = FittsKinematicDetector::default()
+            .evaluate(&[seg])
+            .expect("verdict must be produced");
+
+        assert_eq!(verdict.human_confidence, 0.0);
+        assert!(
+            verdict
+                .flags
+                .iter()
+                .any(|f| f.code == "superhuman_throughput")
+        );
+    }
+
+    #[test]
+    fn still_catches_macro_replay_bot_with_human_trajectories() {
+        // Реплей записанной живой траектории: дуга/асимметрия/пауза человеческие,
+        // но нулевая дисперсия TP и клик в тот же пиксель (alignment = 0.0).
+        let buckets: Vec<InputBucket> = (0..10)
+            .map(|i| {
+                bucket(
+                    1000 + (i as i64) * 10,
+                    KinematicFeatures {
+                        trajectory_count: 4,
+                        mean_throughput_bps: 4.3,
+                        throughput_variance: 0.005,
+                        mean_velocity_asymmetry: 0.32,
+                        mean_straightness_ratio: 1.08,
+                        mean_pre_click_hover_ms: 75.0,
+                        approach_angle_alignment: 0.0,
+                    },
+                )
+            })
+            .collect();
+
+        let seg = ActivitySegment {
+            start: ts(1000),
+            end: ts(1100),
+            is_idle: false,
+            context: None,
+            category: ActivityCategory::DeepWork { project: None },
+            buckets,
+        };
+
+        let verdict = FittsKinematicDetector::default()
+            .evaluate(&[seg])
+            .expect("verdict must be produced");
+
+        assert_eq!(verdict.human_confidence, 0.0);
+        assert!(
+            verdict
+                .flags
+                .iter()
+                .any(|f| f.code == "replay_zero_tp_variance")
+        );
+        assert!(
+            verdict
+                .flags
+                .iter()
+                .any(|f| f.code == "unaligned_click_scatter")
+        );
+    }
+
+    #[test]
+    fn isolated_single_flag_blip_does_not_collapse_long_human_session() {
+        let make_buckets = |anomalous_count: usize| -> Vec<InputBucket> {
+            (0..40)
+                .map(|i| {
+                    let features = if i >= 10 && i < 10 + anomalous_count {
+                        KinematicFeatures {
+                            trajectory_count: 4,
+                            mean_throughput_bps: 4.5 + (i % 4) as f64 * 0.8,
+                            throughput_variance: 1.2 + (i % 3) as f64 * 0.3,
+                            mean_velocity_asymmetry: 0.31 + (i % 3) as f64 * 0.02,
+                            mean_straightness_ratio: 1.002,
+                            mean_pre_click_hover_ms: 80.0,
+                            approach_angle_alignment: 0.72,
+                        }
+                    } else {
+                        human_features(i)
+                    };
+                    bucket(1000 + (i as i64) * 10, features)
+                })
+                .collect()
+        };
+
+        // Короткий одиночный выброс (8/40 = 20%) не должен валить всю сессию до ~15%
+        let short_seg = ActivitySegment {
+            start: ts(1000),
+            end: ts(1400),
+            is_idle: false,
+            context: None,
+            category: ActivityCategory::DeepWork { project: None },
+            buckets: make_buckets(8),
+        };
+        let short_verdict = FittsKinematicDetector::default()
+            .evaluate(&[short_seg])
+            .expect("short verdict");
+        assert!(
+            short_verdict.human_confidence >= 0.50,
+            "expected short blip confidence >= 0.50, got {}",
+            short_verdict.human_confidence
+        );
+
+        // Длительная однофакторная аномалия (20/40 = 50%) по-прежнему жёстко роняет скор
+        let long_seg = ActivitySegment {
+            start: ts(1000),
+            end: ts(1400),
+            is_idle: false,
+            context: None,
+            category: ActivityCategory::DeepWork { project: None },
+            buckets: make_buckets(20),
+        };
+        let long_verdict = FittsKinematicDetector::default()
+            .evaluate(&[long_seg])
+            .expect("long verdict");
+        assert!(
+            long_verdict.human_confidence < 0.25,
+            "expected sustained anomaly confidence < 0.25, got {}",
+            long_verdict.human_confidence
+        );
     }
 }

@@ -890,14 +890,14 @@ pub fn compute_kinematic_distributions(
             1
         } else if k.mean_throughput_bps < 10.0 {
             2
-        } else if k.mean_throughput_bps <= 18.0 {
+        } else if k.mean_throughput_bps <= 25.0 {
             3
         } else {
             4
         };
         tp[t_idx] += 1;
 
-        let s_idx = if k.mean_straightness_ratio < 1.02 {
+        let s_idx = if k.mean_straightness_ratio < 1.005 {
             0
         } else if k.mean_straightness_ratio < 1.10 {
             1
@@ -934,12 +934,12 @@ pub fn compute_kinematic_distributions(
             bin("< 1.5", tp[0], false),
             bin("1.5–5.0", tp[1], true),
             bin("5.0–10.0", tp[2], true),
-            bin("10.0–18.0", tp[3], true),
-            bin("> 18.0", tp[4], false),
+            bin("10.0–25.0", tp[3], true),
+            bin("> 25.0", tp[4], false),
         ],
         straightness_bins: vec![
-            bin("< 1.02", straight[0], false),
-            bin("1.02–1.10", straight[1], true),
+            bin("< 1.005", straight[0], false),
+            bin("1.005–1.10", straight[1], true),
             bin("1.10–1.25", straight[2], true),
             bin("> 1.25", straight[3], false),
         ],
