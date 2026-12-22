@@ -14,7 +14,7 @@ test("timeline lists the exact app, project, and label for each displayed interv
   t.after(() => vite.close());
   const { ActivityTimeline } = await vite.ssrLoadModule("/src/components/ActivityTimeline.tsx") as {
     ActivityTimeline: ComponentType<{
-      intervals: ActivityInterval[]; rangeStart: string; rangeEnd: string; onCorrectTab?: () => Promise<void>;
+      intervals: ActivityInterval[]; rangeStart: string; rangeEnd: string; zoomToActivity?: boolean; onCorrectTab?: () => Promise<void>;
     }>;
   };
 
@@ -56,6 +56,16 @@ test("timeline lists the exact app, project, and label for each displayed interv
   assert.match(html, /Start<\/dt><dd><time dateTime="2026-01-01T10:00:00.000Z"/i);
   assert.match(html, /End<\/dt><dd><time dateTime="2026-01-01T10:07:13.000Z"/i);
   assert.match(html, /Duration<\/dt><dd>7m 13s<\/dd>/);
+  const focused = renderToStaticMarkup(createElement(ActivityTimeline, {
+    intervals, rangeStart: "2026-01-01T04:00:00Z", rangeEnd: "2026-01-02T04:00:00Z",
+    zoomToActivity: true,
+  }));
+  assert.match(focused, /Start<\/dt><dd><time dateTime="2026-01-01T10:00:00.000Z"/i);
+  assert.match(focused, /End<\/dt><dd><time dateTime="2026-01-01T10:07:13.000Z"/i);
+  assert.match(html, /aria-label="Zoom out" disabled=""/);
+  assert.match(focused, /aria-label="Zoom out" class=/);
+  assert.match(focused, /left:25%;width:0\.50/);
+
   assert.match(html, /Typing/);
   assert.match(html, /Clicks/);
   assert.match(html, /Movement/);

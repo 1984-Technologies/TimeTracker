@@ -48,6 +48,7 @@ impl HttpDashboardServer {
             .route("/users", get(list_users))
             .route("/users/{id}/actions", get(user_actions))
             .route("/users/{id}/analytics", get(user_analytics))
+            .route("/users/{id}/daily-work", get(user_daily_work))
             .route(
                 "/users/{id}/analytics/tab-correction",
                 patch(set_tab_correction),
@@ -283,6 +284,49 @@ async fn user_actions(
         limit: query.limit,
         offset: query.offset,
     }))
+}
+
+#[derive(Debug, Deserialize)]
+struct DailyWorkQuery {
+    /// Comma-separated UTC Unix timestamps in milliseconds, including both endpoints.
+    boundaries: String,
+    #[serde(default)]
+    exclude_device_ids: Option<String>,
+}
+
+async fn user_daily_work(
+    State(dashboard): State<Arc<DashboardService>>,
+    Path(user_id): Path<UserId>,
+    Query(query): Query<DailyWorkQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let boundaries = query
+        .boundaries
+        .split(',')
+        .map(|part| {
+            let millis = part
+                .parse::<i64>()
+                .map_err(|_| ApiError::BadRequest("invalid boundary timestamp".into()))?;
+            OffsetDateTime::from_unix_timestamp_nanos(i128::from(millis) * 1_000_000)
+                .map_err(|_| ApiError::BadRequest("invalid boundary timestamp".into()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut excluded = HashSet::new();
+    if let Some(raw) = query.exclude_device_ids.as_deref() {
+        for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            let id = uuid::Uuid::parse_str(part).map_err(|_| {
+                ApiError::BadRequest(format!("invalid device id in exclude_device_ids: {part}"))
+            })?;
+            excluded.insert(DeviceId(id));
+        }
+    }
+    let totals = dashboard
+        .daily_work(
+            user_id,
+            &boundaries,
+            (!excluded.is_empty()).then_some(&excluded),
+        )
+        .await?;
+    Ok(Json(totals))
 }
 
 #[derive(Debug, Deserialize)]
@@ -651,6 +695,38 @@ mod tests {
             Ok(vec![])
         }
     }
+    #[tokio::test]
+    async fn daily_work_endpoint_validates_boundaries_and_returns_totals() {
+        let user = Uuid::new_v4();
+        for (query, status) in [
+            ("boundaries=0,50000,100000", StatusCode::OK),
+            ("boundaries=0,0", StatusCode::BAD_REQUEST),
+            ("boundaries=garbage,100", StatusCode::BAD_REQUEST),
+            (
+                "boundaries=0,100&exclude_device_ids=invalid",
+                StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            let app = HttpDashboardServer::new(create_test_dashboard()).private_router();
+            let response = app
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/users/{user}/daily-work?{query}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status);
+            if status == StatusCode::OK {
+                let body = axum::body::to_bytes(response.into_body(), 1024)
+                    .await
+                    .unwrap();
+                assert_eq!(&body[..], b"[0,0]");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn test_user_analytics_returns_200() {
         let app = HttpDashboardServer::new(create_test_dashboard()).private_router();

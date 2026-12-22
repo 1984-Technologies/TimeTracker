@@ -6,14 +6,16 @@ import {
 } from "lucide-react";
 import { lazy, Suspense, useMemo, useState, type FormEvent } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { getUserActions, getUserAnalytics, getUsers, setAppRule, setTabCorrection } from "../api";
+import { getDailyWork, getUserActions, getUserAnalytics, getUsers, setAppRule, setTabCorrection } from "../api";
 import { HEARTBEAT_TIMEOUT_MS, sortActionsNewestFirst } from "../analytics";
 import { ActivityTimeline } from "../components/ActivityTimeline";
 import { AnalyticsOverview } from "../components/AnalyticsOverview";
+import { DailyWorkChart } from "../components/DailyWorkChart";
 import { ErrorState, LoadingState } from "../components/Feedback";
 import { SensorStatusGrid } from "../components/SensorStatusGrid";
 import { toDateTimeLocal } from "../lib";
 import type { ClassifierMode } from "../types";
+import { DEFAULT_DAY_BOUNDARY, recentWorkDays, type WorkDay } from "../workDays";
 
 const AppActivityChart = lazy(() =>
   import("../components/AppActivityChart").then((module) => ({
@@ -21,10 +23,11 @@ const AppActivityChart = lazy(() =>
   })),
 );
 
-function initialRange() {
-  const end = new Date();
-  const start = new Date(end.getTime() - 24 * 60 * 60 * 1000);
-  return { start: toDateTimeLocal(start), end: toDateTimeLocal(end) };
+function dayRange(day: WorkDay) {
+  return {
+    start: toDateTimeLocal(new Date(day.start)),
+    end: toDateTimeLocal(new Date(day.end)),
+  };
 }
 
 export function UserPage() {
@@ -32,8 +35,17 @@ export function UserPage() {
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const classifier: ClassifierMode = searchParams.get("classifier") === "rules" ? "rules" : "embeddings";
-  const [draftRange, setDraftRange] = useState(initialRange);
-  const [range, setRange] = useState(initialRange);
+  const requestedBoundary = searchParams.get("dayStart");
+  const boundary = requestedBoundary && /^([01]\d|2[0-3]):[0-5]\d$/.test(requestedBoundary)
+    ? requestedBoundary : DEFAULT_DAY_BOUNDARY;
+  const workDays = recentWorkDays(new Date(), boundary);
+  const currentDay = workDays[workDays.length - 1];
+  const [draftRange, setDraftRange] = useState(() => dayRange(currentDay));
+  const [range, setRange] = useState(() => dayRange(currentDay));
+  const [dayFocus, setDayFocus] = useState<{ start: number; revision: number } | null>(() => ({
+    start: currentDay.start, revision: 1,
+  }));
+  const dayBoundaries = [...workDays.map((day) => day.start), currentDay.end];
   const [excludedDevices, setExcludedDevices] = useState<Set<string>>(() => new Set());
   const appliedRange = useMemo(
     () => ({
@@ -81,6 +93,12 @@ export function UserPage() {
     enabled: Boolean(userId),
   });
 
+  const history = useQuery({
+    queryKey: ["daily-work", userId, dayBoundaries, excludedDeviceIds],
+    queryFn: ({ signal }) => getDailyWork(userId, dayBoundaries, excludedDeviceIds, signal),
+    enabled: Boolean(userId),
+  });
+
   const user = users.data?.find((candidate) => candidate.id === userId);
   const orderedActions = useMemo(
     () => sortActionsNewestFirst(actions.data ?? []),
@@ -96,10 +114,12 @@ export function UserPage() {
   );
   function applyRange(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setDayFocus(null);
     setRange(draftRange);
   }
 
   function jumpToNow() {
+    setDayFocus(null);
     const now = toDateTimeLocal(new Date());
     const next = {
       start: draftRange.start <= now ? draftRange.start : now,
@@ -109,6 +129,12 @@ export function UserPage() {
     setRange(next);
   }
 
+  function focusDay(day: WorkDay) {
+    const next = dayRange(day);
+    setDayFocus((current) => ({ start: day.start, revision: (current?.revision ?? 0) + 1 }));
+    setDraftRange(next);
+    setRange(next);
+  }
 
   return (
     <section>
@@ -182,6 +208,29 @@ export function UserPage() {
           </div>
         </form>
       </div>
+
+      <DailyWorkChart
+        days={workDays.map((day, index) => ({ ...day, workMs: history.data?.[index] ?? 0 }))}
+        boundary={boundary}
+        onBoundaryChange={(value) => {
+          if (dayFocus?.start === currentDay.start) {
+            const days = recentWorkDays(new Date(), value);
+            focusDay(days[days.length - 1]);
+          } else {
+            setDayFocus(null);
+          }
+          setSearchParams((previous) => {
+            const next = new URLSearchParams(previous);
+            if (value === DEFAULT_DAY_BOUNDARY) next.delete("dayStart");
+            else next.set("dayStart", value);
+            return next;
+          }, { replace: true });
+        }}
+        selectedDay={dayFocus?.start ?? null}
+        onSelectDay={focusDay}
+        pending={history.isPending}
+        error={history.error}
+      />
 
       {actions.isPending ? (
         <div className="overflow-hidden border-t border-black/10">
@@ -284,7 +333,7 @@ export function UserPage() {
                             </div>
                           </div>
                           <ActivityTimeline
-                            key={`${userId}:${device.device_id}:${appliedRange.start}:${appliedRange.end}`}
+                            key={`${userId}:${device.device_id}:${appliedRange.start}:${appliedRange.end}:${dayFocus?.revision ?? 0}`}
                             intervals={device.intervals ?? []}
                             inputSamples={device.input_samples}
                             actions={sourceActions.filter((action) => action.device_id === device.device_id)}
@@ -298,6 +347,7 @@ export function UserPage() {
                             }}
                             rangeStart={appliedRange.start}
                             rangeEnd={appliedRange.end}
+                            zoomToActivity={dayFocus !== null}
                           />
                         </div>
                       );
@@ -305,7 +355,7 @@ export function UserPage() {
                   </div>
                 ) : (
                   <ActivityTimeline
-                    key={`${userId}:${appliedRange.start}:${appliedRange.end}:${excludedDeviceIds.join(",")}`}
+                    key={`${userId}:${appliedRange.start}:${appliedRange.end}:${excludedDeviceIds.join(",")}:${dayFocus?.revision ?? 0}`}
                     intervals={analytics.data.devices?.[0]?.intervals ?? analytics.data.intervals ?? []}
                     inputSamples={analytics.data.devices?.[0]?.input_samples ?? analytics.data.input_samples}
                     actions={
@@ -325,6 +375,7 @@ export function UserPage() {
                     }}
                     rangeStart={appliedRange.start}
                     rangeEnd={appliedRange.end}
+                    zoomToActivity={dayFocus !== null}
                   />
                 )}
               </>

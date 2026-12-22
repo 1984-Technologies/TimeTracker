@@ -2,7 +2,7 @@ import { Activity, Minus, Plus } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent } from "react";
 import { activityCategories as categories, appColor } from "../analytics";
 import { InfoTooltip } from "./InfoTooltip";
-import { activityTracks, deviceCoverage, firstAfter, inputRates, normalizeInputRates, prepareSamples, smoothInputRate, timelineGrid } from "../timeline";
+import { activityTracks, deviceCoverage, firstAfter, inputRates, normalizeInputRates, prepareSamples, smoothInputRate, timelineGrid, trimTimelineRange } from "../timeline";
 import type { ActivityInterval, InputSample, TabLabel, TabObservation, UserAction } from "../types";
 
 const tabLabels = ["deep_work", "communication", "distraction", "uncategorized"] as const;
@@ -35,12 +35,13 @@ function windowDuration(milliseconds: number) {
     .filter(Boolean).join(" ") || "<1s";
 }
 
-export function ActivityTimeline({ intervals, inputSamples = emptySamples, actions = emptyActions, rangeStart, rangeEnd, onCorrectTab, onSetAppRule }: {
+export function ActivityTimeline({ intervals, inputSamples = emptySamples, actions = emptyActions, rangeStart, rangeEnd, zoomToActivity = false, onCorrectTab, onSetAppRule }: {
   intervals: ActivityInterval[];
   inputSamples?: InputSample[];
   actions?: UserAction[];
   rangeStart: string;
   rangeEnd: string;
+  zoomToActivity?: boolean;
   onCorrectTab?: (observation: TabObservation, label: TabLabel | null) => Promise<void>;
   onSetAppRule?: (appId: string, label: TabLabel | null) => Promise<void>;
 }) {
@@ -48,7 +49,6 @@ export function ActivityTimeline({ intervals, inputSamples = emptySamples, actio
   const overview = useRef<HTMLDivElement>(null);
   const drag = useRef<{ pointer: number; x: number; from: number; moved: boolean } | null>(null);
   const overviewOffset = useRef(0);
-  const [viewport, setViewport] = useState<{ from: number; duration: number } | null>(null);
   const [plotWidth, setPlotWidth] = useState(0);
   const [cursor, setCursor] = useState<number | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
@@ -62,9 +62,18 @@ export function ActivityTimeline({ intervals, inputSamples = emptySamples, actio
   // Keep the bin boundaries fixed during hover and advance them when fresh data arrives.
   const end = useMemo(() => Math.min(Date.parse(rangeEnd), Date.now()), [rangeEnd, intervals, inputSamples, actions]);
   const coverage = useMemo(() => deviceCoverage(actions, { from: start, to: end }), [actions, start, end]);
+  const [viewport, setViewport] = useState<{ from: number; duration: number } | null>(() => {
+    if (!zoomToActivity) return null;
+    const trimmed = trimTimelineRange({ from: start, to: end }, [
+      ...tracks.details,
+      ...samples.ordered,
+      ...coverage.filter((item) => item.available),
+    ]);
+    return trimmed.from < trimmed.to ? { from: trimmed.from, duration: trimmed.to - trimmed.from } : null;
+  });
   const span = Math.max(1, end - start);
-  const duration = viewport?.duration ?? span;
-  const from = viewport?.from ?? start;
+  const duration = Math.min(viewport?.duration ?? span, span);
+  const from = Math.max(start, Math.min(end - duration, viewport?.from ?? start));
   const to = from + duration;
   const zoom = span / duration;
   const rates = useMemo(() => {
