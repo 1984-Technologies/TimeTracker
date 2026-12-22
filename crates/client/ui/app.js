@@ -30,9 +30,10 @@ function renderBrowsers(browsers) {
   element("no-browsers").hidden = browsers.length !== 0;
 }
 
-function showFeedback(message, duration = 1000) {
+function showFeedback(message, duration = 1000, isError = false) {
   window.clearTimeout(feedbackTimer);
   const feedback = element("feedback");
+  feedback.dataset.error = String(isError);
   feedback.textContent = message;
   feedbackTimer = window.setTimeout(() => { feedback.textContent = ""; }, duration);
 }
@@ -62,7 +63,7 @@ async function refresh() {
     element("retry").disabled = !["unregistered", "connection_error"].includes(state.status);
     renderBrowsers(state.connected_browsers);
   } catch {
-    showFeedback("Could not read client status. Restart TimeTracker.", 5000);
+    showFeedback("Could not read client status. Restart TimeTracker.", 5000, true);
   }
   window.setTimeout(refresh, 500);
 }
@@ -79,7 +80,7 @@ for (const [id, command, message] of [
       await invoke(command);
       showFeedback(message);
     } catch (error) {
-      showFeedback(String(error), 5000);
+      showFeedback(String(error), 5000, true);
     } finally {
       element(id).disabled = false;
     }
@@ -103,7 +104,7 @@ reveal.addEventListener("click", async () => {
   reveal.disabled = true;
   try {
     showToken(element("browser-token").type === "text" ? "" : await invoke("show_browser_pairing_token"));
-  } catch { showFeedback("Could not read the pairing token.", 5000); }
+  } catch { showFeedback("Could not read the pairing token.", 5000, true); }
   finally { reset.disabled = false; reveal.disabled = false; }
 });
 reset.addEventListener("click", () => dialog.showModal());
@@ -116,12 +117,12 @@ element("confirm-replace").addEventListener("click", async () => {
     await invoke("regenerate_browser_pairing_token");
     showToken();
     showFeedback("Token replaced. Pair your browsers again.");
-  } catch (error) { showFeedback(String(error), 5000); }
+  } catch (error) { showFeedback(String(error), 5000, true); }
   finally { reset.disabled = false; reveal.disabled = false; }
 });
 
 element("close").addEventListener("click", async () => {
   showToken();
   try { await invoke("close_client"); }
-  catch (error) { showFeedback(String(error), 5000); }
+  catch (error) { showFeedback(String(error), 5000, true); }
 });

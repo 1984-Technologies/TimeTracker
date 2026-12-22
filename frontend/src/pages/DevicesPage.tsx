@@ -108,7 +108,7 @@ export function DevicesPage() {
       <label className="block">Assign to user<select className="auth-input" value={userId} onChange={(event) => setUserId(event.target.value)}><option value="">Select a user</option>{users.data?.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}</select></label>
       <form onSubmit={(event) => void newUser(event)} className="flex flex-wrap items-end gap-3"><label className="grow">Or create a user<input name="name" className="auth-input" required maxLength={200} /></label><button className="auth-secondary" disabled={busy}>Create user</button></form>
       <button className="auth-button" disabled={busy || !enrollment || !userId} onClick={() => void approve()}>Approve device</button>
-      {message.text && <p role="status" aria-live="polite" className={message.tone === "error" ? "text-red-700" : message.tone === "success" ? "text-emerald-700" : "text-slate-600"}>{message.text}</p>}
+      {message.text && <p role="status" aria-live="polite" className={message.tone === "error" ? "text-[#b42318]" : message.tone === "success" ? "text-emerald-700" : "text-slate-600"}>{message.text}</p>}
       {users.isError && <ErrorState error={users.error} />}
     </div>
     <hr className="border-slate-200" />

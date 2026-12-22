@@ -118,7 +118,7 @@ function TimelineTooltip({
                 {item.bucket_count} {item.bucket_count === 1 ? "sample" : "samples"}
             </p>
             {item.flag_codes.length > 0 && (
-                <p className="mt-1 font-mono text-[11px] text-red-700">
+                <p className="mt-1 font-mono text-[11px] text-[#b42318]">
                     {item.flag_codes.join(", ")}
                 </p>
             )}
@@ -182,19 +182,19 @@ function KinematicHistogramCard({
                             dataKey="label"
                             axisLine={false}
                             tickLine={false}
-                            tick={{ fill: "#64748b", fontSize: 10 }}
+                            tick={{ fill: "#000000", fontSize: 10 }}
                         />
                         <YAxis
                             allowDecimals={false}
                             axisLine={false}
                             tickLine={false}
-                            tick={{ fill: "#94a3b8", fontSize: 10 }}
+                            tick={{ fill: "#000000", fontSize: 10 }}
                         />
                         <Tooltip
                             cursor={{ fill: "rgba(15, 23, 42, 0.04)" }}
                             formatter={(value) => [`${Number(value)} samples`, "Count"]}
                             contentStyle={{
-                                border: "1px solid #e2e8e5",
+                                border: "1px solid #dbe5eb",
                                 borderRadius: "10px",
                                 fontSize: "12px",
                             }}
@@ -203,7 +203,7 @@ function KinematicHistogramCard({
                             {bins.map((entry) => (
                                 <Cell
                                     key={entry.label}
-                                    fill={entry.is_human_zone ? "#237a63" : "#d97706"}
+                                    fill={entry.is_human_zone ? "#126fa6" : "#e69f00"}
                                 />
                             ))}
                         </Bar>
@@ -280,7 +280,7 @@ export function AuthenticityCharts({
                                     >
                                         <CartesianGrid
                                             vertical={false}
-                                            stroke="#e8ece9"
+                                            stroke="#dbe5eb"
                                             strokeDasharray="3 5"
                                         />
                                         <XAxis
@@ -288,24 +288,24 @@ export function AuthenticityCharts({
                                             axisLine={false}
                                             tickLine={false}
                                             minTickGap={24}
-                                            tick={{ fill: "#64748b", fontSize: 11 }}
+                                            tick={{ fill: "#000000", fontSize: 11 }}
                                         />
                                         <YAxis
                                             domain={[0, 100]}
                                             axisLine={false}
                                             tickLine={false}
                                             tickFormatter={(v) => `${v}%`}
-                                            tick={{ fill: "#94a3b8", fontSize: 11 }}
+                                            tick={{ fill: "#000000", fontSize: 11 }}
                                         />
                                         <ReferenceLine
                                             y={80}
-                                            stroke="#237a63"
+                                            stroke="#126fa6"
                                             strokeDasharray="3 3"
                                             strokeOpacity={0.5}
                                         />
                                         <ReferenceLine
                                             y={50}
-                                            stroke="#d97706"
+                                            stroke="#e69f00"
                                             strokeDasharray="3 3"
                                             strokeOpacity={0.5}
                                         />
@@ -313,9 +313,9 @@ export function AuthenticityCharts({
                                         <Area
                                             type="stepAfter"
                                             dataKey="pct"
-                                            stroke="#237a63"
+                                            stroke="#126fa6"
                                             strokeWidth={2}
-                                            fill="#237a63"
+                                            fill="#126fa6"
                                             fillOpacity={0.14}
                                             isAnimationActive={false}
                                         />
@@ -362,7 +362,7 @@ export function AuthenticityCharts({
                                     >
                                         <CartesianGrid
                                             vertical={false}
-                                            stroke="#e8ece9"
+                                            stroke="#dbe5eb"
                                             strokeDasharray="3 5"
                                         />
                                         <XAxis
@@ -370,22 +370,22 @@ export function AuthenticityCharts({
                                             axisLine={false}
                                             tickLine={false}
                                             tickFormatter={(v) => `${v}%`}
-                                            tick={{ fill: "#64748b", fontSize: 11 }}
+                                            tick={{ fill: "#000000", fontSize: 11 }}
                                         />
                                         <YAxis
                                             domain={[0, 100]}
                                             axisLine={false}
                                             tickLine={false}
                                             tickFormatter={(v) => `${v}%`}
-                                            tick={{ fill: "#94a3b8", fontSize: 11 }}
+                                            tick={{ fill: "#000000", fontSize: 11 }}
                                         />
                                         <Tooltip content={<CurveTooltip xLabel="Human score" />} />
                                         <Area
                                             type="monotone"
                                             dataKey="densityPct"
-                                            stroke="#4f6fa8"
+                                            stroke="#c2185b"
                                             strokeWidth={2}
-                                            fill="#4f6fa8"
+                                            fill="#c2185b"
                                             fillOpacity={0.18}
                                             isAnimationActive={false}
                                         />
@@ -525,7 +525,7 @@ export function ProjectTaskCharts({ report }: AnalyticsChartsProps) {
                                         onClick={() => setSelectedProjectName(proj.project)}
                                         className={`rounded-lg border px-2.5 py-1 font-mono text-xs transition ${
                                             selected
-                                                ? "border-accent bg-emerald-50 font-semibold text-accent"
+                                                ? "border-accent bg-accent/10 font-semibold text-accent"
                                                 : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                                         }`}
                                     >
@@ -564,7 +564,7 @@ export function ProjectTaskCharts({ report }: AnalyticsChartsProps) {
                             >
                                 <CartesianGrid
                                     vertical={false}
-                                    stroke="#e8ece9"
+                                    stroke="#dbe5eb"
                                     strokeDasharray="3 5"
                                 />
                                 <XAxis
@@ -572,28 +572,28 @@ export function ProjectTaskCharts({ report }: AnalyticsChartsProps) {
                                     axisLine={false}
                                     tickLine={false}
                                     tickFormatter={(v) => `${v}%`}
-                                    tick={{ fill: "#64748b", fontSize: 11 }}
+                                    tick={{ fill: "#000000", fontSize: 11 }}
                                 />
                                 <YAxis
                                     domain={[0, 100]}
                                     axisLine={false}
                                     tickLine={false}
                                     tickFormatter={(v) => `${v}%`}
-                                    tick={{ fill: "#94a3b8", fontSize: 11 }}
+                                    tick={{ fill: "#000000", fontSize: 11 }}
                                 />
                                 <Tooltip content={<CurveTooltip xLabel="Project share" />} />
                                 <ReferenceLine
                                     x={projectThresholdPct}
-                                    stroke="#237a63"
+                                    stroke="#126fa6"
                                     strokeDasharray="4 4"
                                     strokeWidth={1.5}
                                 />
                                 <Area
                                     type="monotone"
                                     dataKey="densityPct"
-                                    stroke="#237a63"
+                                    stroke="#126fa6"
                                     strokeWidth={2}
-                                    fill="#237a63"
+                                    fill="#126fa6"
                                     fillOpacity={0.16}
                                     isAnimationActive={false}
                                 />
@@ -606,7 +606,7 @@ export function ProjectTaskCharts({ report }: AnalyticsChartsProps) {
                         onChange={setProjectThresholdPct}
                         activeWorkMs={report.active_work_ms}
                         points={activeProject.share_distribution}
-                        accentColor="#237a63"
+                        accentColor="#126fa6"
                     />
                 </div>
             )}
@@ -639,7 +639,7 @@ export function ProjectTaskCharts({ report }: AnalyticsChartsProps) {
                                         onClick={() => setSelectedTaskName(item.task)}
                                         className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-xs transition ${
                                             selected
-                                                ? "border-[#4f6fa8] bg-slate-100 font-semibold text-[#3b5687]"
+                                                ? "border-accent bg-accent/10 font-semibold text-accent"
                                                 : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                                         }`}
                                     >
@@ -657,7 +657,7 @@ export function ProjectTaskCharts({ report }: AnalyticsChartsProps) {
                     </div>
 
                     <div className="mt-3 flex flex-wrap gap-2 text-xs">
-                        <span className="rounded-lg bg-blue-50 px-2.5 py-1 font-medium text-[#3b5687]">
+                        <span className="rounded-lg bg-blue-50 px-2.5 py-1 font-medium text-[#184a76]">
                             Estimated: {formatDetailedDuration(activeTask.expected_duration_ms)} (
                             {formatPct(activeTask.expected_share)})
                         </span>
@@ -689,7 +689,7 @@ export function ProjectTaskCharts({ report }: AnalyticsChartsProps) {
                             >
                                 <CartesianGrid
                                     vertical={false}
-                                    stroke="#e8ece9"
+                                    stroke="#dbe5eb"
                                     strokeDasharray="3 5"
                                 />
                                 <XAxis
@@ -697,28 +697,28 @@ export function ProjectTaskCharts({ report }: AnalyticsChartsProps) {
                                     axisLine={false}
                                     tickLine={false}
                                     tickFormatter={(v) => `${v}%`}
-                                    tick={{ fill: "#64748b", fontSize: 11 }}
+                                    tick={{ fill: "#000000", fontSize: 11 }}
                                 />
                                 <YAxis
                                     domain={[0, 100]}
                                     axisLine={false}
                                     tickLine={false}
                                     tickFormatter={(v) => `${v}%`}
-                                    tick={{ fill: "#94a3b8", fontSize: 11 }}
+                                    tick={{ fill: "#000000", fontSize: 11 }}
                                 />
                                 <Tooltip content={<CurveTooltip xLabel="Task share" />} />
                                 <ReferenceLine
                                     x={taskThresholdPct}
-                                    stroke="#4f6fa8"
+                                    stroke="#c2185b"
                                     strokeDasharray="4 4"
                                     strokeWidth={1.5}
                                 />
                                 <Area
                                     type="monotone"
                                     dataKey="densityPct"
-                                    stroke="#4f6fa8"
+                                    stroke="#c2185b"
                                     strokeWidth={2}
-                                    fill="#4f6fa8"
+                                    fill="#c2185b"
                                     fillOpacity={0.16}
                                     isAnimationActive={false}
                                 />
@@ -731,7 +731,7 @@ export function ProjectTaskCharts({ report }: AnalyticsChartsProps) {
                         onChange={setTaskThresholdPct}
                         activeWorkMs={report.active_work_ms}
                         points={activeTask.share_distribution}
-                        accentColor="#4f6fa8"
+                        accentColor="#c2185b"
                     />
                 </div>
             )}

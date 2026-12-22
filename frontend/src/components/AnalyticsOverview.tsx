@@ -34,7 +34,7 @@ function confidencePresentation(confidence: number | null) {
     if (confidence === null) return { pct: null, label: "Insufficient data", color: "text-slate-600" };
     const pct = Math.round(Math.max(0, Math.min(1, confidence)) * 100);
     const label = pct >= 80 ? "Natural behavior" : pct >= 50 ? "Needs review" : "Anomalous pattern";
-    const color = pct >= 80 ? "text-emerald-700" : pct >= 50 ? "text-amber-700" : "text-red-700";
+    const color = pct >= 80 ? "text-emerald-700" : pct >= 50 ? "text-amber-700" : "text-[#b42318]";
     return { pct, label, color };
 }
 
@@ -179,7 +179,7 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
             {/* Шапка секции + бейдж достоверности */}
             <div className="flex flex-col gap-4 border-b border-slate-100 px-5 py-5 sm:flex-row sm:items-center sm:justify-between sm:px-6">
                 <div className="flex gap-3">
-          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-50 text-accent">
+          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-accent/10 text-accent">
             <Brain className="size-5" aria-hidden="true" />
           </span>
                     <div>
@@ -236,7 +236,7 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
                                 text="Typical length of uninterrupted work or communication before going idle or switching to a distraction."
                             />
                         </span>
-                        <Brain className="size-4 text-[#4f6fa8]" aria-hidden="true" />
+                        <Brain className="size-4 text-accent" aria-hidden="true" />
                     </div>
                     <p className="mt-2 text-2xl font-semibold tracking-tight text-ink">
                         {formatDetailedDuration(report.median_focus_streak_ms)}

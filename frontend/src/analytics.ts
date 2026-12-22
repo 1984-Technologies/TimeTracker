@@ -79,12 +79,19 @@ export function deriveSensorStatuses(actions: UserAction[], now?: number): Senso
 
 const BUCKET_MS = 15 * 60 * 1000;
 export const activityCategories: Record<ActivityLabel, [string, string]> = {
-  deep_work: ["Work", "#237a63"],
-  communication: ["Communication", "#4f6fa8"],
-  distraction: ["Distraction", "#c75d69"],
-  uncategorized: ["Uncategorized", "#94a3b8"],
-  idle: ["Idle", "#64736f"],
+  deep_work: ["Work", "#126fa6"],
+  communication: ["Communication", "#c2185b"],
+  distraction: ["Distraction", "#00a6a6"],
+  uncategorized: ["Uncategorized", "#e64a19"],
+  idle: ["Idle", "#e69f00"],
 };
+
+export const chartPalette = [
+  "#126fa6", "#e69f00", "#009e73", "#7b2cbf", "#d1495b", "#00a4d6",
+  "#c2185b", "#729b00", "#5636d3", "#f06243", "#007f78", "#a65724",
+  "#00a6a6", "#b85ad9", "#a56a00", "#2878e8", "#d4be00", "#34a853",
+  "#e64a19", "#427a16", "#e956a8", "#006a9a", "#ab2447", "#9a4be7",
+] as const;
 
 export function appColor(name: string): string {
   const key = name.trim().toLowerCase();
@@ -92,8 +99,7 @@ export function appColor(name: string): string {
   for (let index = 0; index < key.length; index++) {
     hash = Math.imul(hash ^ key.charCodeAt(index), 16777619);
   }
-  const hue = (hash >>> 0) % 360;
-  return `hsl(${hue}, 55%, 39%)`;
+  return chartPalette[(hash >>> 0) % chartPalette.length];
 }
 
 export interface AppSeries {

@@ -300,7 +300,7 @@ export function UserPage() {
                 <AnalyticsOverview report={analytics.data} />
                 {(analytics.data.devices?.length ?? 0) >= 2 ? (
                   <div className="space-y-4 border-t border-black/10 p-4 sm:p-6">
-                    <h2 className="text-sm font-semibold text-ink">Per-device activity timelines</h2>
+                    <h2 className="text-sm font-semibold text-heading">Per-device activity timelines</h2>
                     {analytics.data.devices!.map((device) => {
                       const pct =
                         device.overall_human_confidence === null
@@ -313,7 +313,7 @@ export function UserPage() {
                             ? "text-emerald-700"
                             : pct >= 50
                               ? "text-amber-700"
-                              : "text-red-700";
+                              : "text-[#b42318]";
                       return (
                         <div
                           key={device.device_id}

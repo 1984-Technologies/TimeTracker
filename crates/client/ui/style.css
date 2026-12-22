@@ -1,11 +1,11 @@
 :root {
-  --canvas: #f5f6f2;
-  --ink: #17201e;
-  --accent: #237a63;
-  --muted: #52605a;
-  --divider: rgb(23 32 30 / 12%);
-  --control-border: #727e76;
-  --danger: #a13228;
+  --canvas: #f9ffff;
+  --ink: #000000;
+  --accent: #126fa6;
+  --muted: #465b69;
+  --divider: rgb(24 74 118 / 12%);
+  --control-border: #708594;
+  --danger: #b42318;
   --page-gutter: clamp(20px, 5vw, 32px);
   color-scheme: light;
   color: var(--ink);
@@ -37,11 +37,11 @@ body { margin: 0; }
 
 .brand-mark {
   display: grid;
-  width: 36px;
-  height: 36px;
+  width: 44px;
+  height: 44px;
   place-items: center;
   border-radius: 12px;
-  background: var(--ink);
+  background: #184a76;
   color: #fff;
 }
 
@@ -116,14 +116,15 @@ button {
   cursor: pointer;
 }
 
-button:hover:enabled { background: rgb(23 32 30 / 6%); }
+button:hover:enabled { background: rgb(24 74 118 / 6%); }
 button:disabled { opacity: .5; cursor: default; }
 button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-button.primary { color: #fff; background: var(--ink); }
-button.primary:hover:enabled { background: #293634; }
+button.primary { color: #fff; background: var(--accent); }
+button.primary:hover:enabled { background: #184a76; }
 button.danger { color: #fff; background: var(--danger); }
-button.danger:hover:enabled { background: #84271f; }
+button.danger:hover:enabled { background: #8f1c13; }
 button.reveal { min-width: 60px; border-inline-start-color: var(--divider); border-radius: 0 7px 7px 0; }
+#copy, #retry, #close { border-color: var(--control-border); }
 
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 #no-browsers { margin-top: 6px; color: var(--muted); }
@@ -154,7 +155,7 @@ footer.actions { justify-content: flex-end; margin-top: 16px; }
 #feedback:not(:empty) {
   padding: 8px 12px;
   border-radius: 8px;
-  background: var(--ink);
+  background: var(--accent);
   color: #fff;
 }
 
@@ -167,7 +168,7 @@ dialog {
   color: var(--ink);
 }
 
-dialog::backdrop { background: rgb(23 32 30 / 28%); }
+dialog::backdrop { background: rgb(24 74 118 / 28%); }
 dialog p { margin-top: 8px; color: var(--muted); }
 dialog .actions { justify-content: flex-end; }
 
@@ -178,3 +179,7 @@ dialog .actions { justify-content: flex-end; }
   #qr { width: 140px; }
   .row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
 }
+
+h1, h2, .brand { color: #184a76; }
+
+#feedback[data-error="true"] { background: var(--danger); }

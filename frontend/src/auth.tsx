@@ -53,7 +53,7 @@ function LoginPage() {
       <label className="block">Username<input name="username" autoComplete="username" required maxLength={200} className="auth-input" /></label>
       <label className="block">Password<input name="password" type="password" autoComplete="current-password" required maxLength={1024} className="auth-input" /></label>
       <button disabled={busy} className="auth-button">{busy ? "Signing in…" : "Sign in"}</button>
-      {error && <p role="alert" className="text-red-700">{error}</p>}
+      {error && <p role="alert" className="text-[#b42318]">{error}</p>}
     </form>
   </main>;
 }

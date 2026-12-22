@@ -12,7 +12,7 @@ export function LoadingState({ label }: { label: string }) {
 export function ErrorState({ error }: { error: Error }) {
   return (
     <div className="flex min-h-56 flex-col items-center justify-center gap-3 px-6 text-center">
-      <span className="grid size-10 place-items-center rounded-full bg-red-50 text-red-600">
+      <span className="grid size-10 place-items-center rounded-full bg-red-50 text-[#b42318]">
         <AlertCircle className="size-5" aria-hidden="true" />
       </span>
       <div>

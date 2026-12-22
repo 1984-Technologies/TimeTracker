@@ -20,7 +20,7 @@ export function UsersPage() {
           <h1 className="text-3xl font-semibold tracking-[-0.04em] sm:text-4xl">Team activity</h1>
         </div>
         <div className="flex w-fit items-center gap-3 rounded-2xl border border-black/5 bg-white px-4 py-3 shadow-sm">
-          <span className="grid size-9 place-items-center rounded-xl bg-emerald-50 text-accent">
+          <span className="grid size-9 place-items-center rounded-xl bg-accent/10 text-accent">
             <UsersRound className="size-4" aria-hidden="true" />
           </span>
           <div>
@@ -53,7 +53,7 @@ export function UsersPage() {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {users.data.map((user) => (
-                  <tr key={user.id} className="group transition-colors hover:bg-emerald-50/40">
+                  <tr key={user.id} className="group transition-colors hover:bg-accent/5">
                     <td className="p-0">
                       <Link
                         to={`/users/${user.id}`}

@@ -1,11 +1,11 @@
 :root {
-  --canvas: #f5f6f2;
-  --ink: #17201e;
-  --accent: #237a63;
-  --muted: #52605a;
-  --divider: rgb(23 32 30 / 12%);
-  --control-border: #727e76;
-  --danger: #a44133;
+  --canvas: #f9ffff;
+  --ink: #000000;
+  --accent: #126fa6;
+  --muted: #465b69;
+  --divider: rgb(24 74 118 / 12%);
+  --control-border: #708594;
+  --danger: #b42318;
   --page-gutter: clamp(20px, 5vw, 32px);
   color-scheme: light;
   color: var(--ink);
@@ -38,10 +38,10 @@ body { margin: 0; }
 .brand-mark {
   display: grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  width: 44px;
+  height: 44px;
   border-radius: 12px;
-  background: var(--ink);
+  background: #184a76;
   color: #fff;
 }
 
@@ -99,7 +99,7 @@ input, button { color: inherit; font: inherit; }
 .field input:focus { outline: none; }
 #token::placeholder { color: var(--muted); }
 .port-field { width: 7rem; font-variant-numeric: tabular-nums; }
-#titles { margin: 0; width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; }
+.checkbox-row input { margin: 0; width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; }
 
 button {
   min-height: 36px;
@@ -111,8 +111,8 @@ button {
   cursor: pointer;
 }
 
-button:hover { background: rgb(23 32 30 / 6%); }
-button:focus-visible, #titles:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button:hover { background: rgb(24 74 118 / 6%); }
+button:focus-visible, .checkbox-row input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 #reveal {
   min-width: 60px;
@@ -129,8 +129,9 @@ button:focus-visible, #titles:focus-visible { outline: 2px solid var(--accent); 
 }
 
 .actions button:disabled { display: none; }
-.primary { background: var(--ink); color: white; }
-.primary:hover { background: #293634; }
+.actions button:not(.primary) { border-color: var(--control-border); }
+.primary { background: var(--accent); color: white; }
+.primary:hover { background: #184a76; }
 
 #error, #notice { margin: 0; }
 #error:not(:empty), #notice:not(:empty) { margin-top: 12px; }
@@ -148,4 +149,5 @@ button:focus-visible, #titles:focus-visible { outline: 2px solid var(--accent); 
 }
 .embedding-settings h2 { margin: 0; font-size: 15px; }
 .embedding-settings p { margin-block: 6px 0; color: var(--muted); }
-.embedding-settings .row { grid-template-columns: minmax(0, 1fr) auto; }
+
+h1, h2, .brand { color: #184a76; }
