@@ -8,6 +8,7 @@ import {
     Repeat,
 } from "lucide-react";
 import { AuthenticityCharts, ProjectTaskCharts } from "./AnalyticsCharts";
+import { InfoTooltip } from "./InfoTooltip";
 import { activityCategories } from "../analytics";
 import { formatDateTime, formatDetailedDuration } from "../lib";
 import type {
@@ -24,9 +25,9 @@ interface AnalyticsOverviewProps {
 }
 
 const detectorLabels: Record<string, string> = {
-    bucket_cadence_detector: "Input cadence & rhythm",
-    fitts_kinematic_detector: "Cursor kinematics (Fitts' Law)",
-    browser_behavior_detector: "Browser behavior",
+    bucket_cadence_detector: "Input rhythm & cadence",
+    fitts_kinematic_detector: "Cursor movement physics",
+    browser_behavior_detector: "Browser tab patterns",
 };
 
 function confidencePresentation(confidence: number | null) {
@@ -45,8 +46,12 @@ function AuthenticityChecksBlock({ verdicts }: { verdicts: DetectorVerdict[] }) 
     return (
         <div>
             <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
                     Authenticity checks
+                    <InfoTooltip
+                        title="Authenticity checks"
+                        text="Independent checks for input rhythm, cursor physics, and browser behavior. The overall human score reflects the strictest active check."
+                    />
                 </span>
                 <div className="flex flex-wrap gap-2">
                     {verdicts.length === 0 ? (
@@ -224,7 +229,13 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
 
                 <div className="min-w-0 border-b border-slate-200 py-3 last:border-b-0 lg:border-b-0">
                     <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-                        <span>Median focus streak</span>
+                        <span className="inline-flex items-center gap-1">
+                            Median focus streak
+                            <InfoTooltip
+                                title="Median focus streak"
+                                text="Typical length of uninterrupted work or communication before going idle or switching to a distraction."
+                            />
+                        </span>
                         <Brain className="size-4 text-[#4f6fa8]" aria-hidden="true" />
                     </div>
                     <p className="mt-2 text-2xl font-semibold tracking-tight text-ink">
@@ -237,7 +248,13 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
 
                 <div className="min-w-0 border-b border-slate-200 py-3 last:border-b-0 lg:border-b-0">
                     <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-                        <span>Switches to distraction</span>
+                        <span className="inline-flex items-center gap-1">
+                            Switches to distraction
+                            <InfoTooltip
+                                title="Switches to distraction"
+                                text="Number of direct jumps from work or communication into a distraction app or site."
+                            />
+                        </span>
                         <Repeat className="size-4 text-slate-400" aria-hidden="true" />
                     </div>
                     <p className="mt-2 text-2xl font-semibold tracking-tight text-ink">
@@ -341,8 +358,12 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
                 <div className="space-y-4 px-5 py-5 sm:px-6">
                     <div className="border-t border-slate-200 pt-4">
                         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                                Per-device authenticity &amp; kinematics
+                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                                Per-device authenticity &amp; cursor patterns
+                                <InfoTooltip
+                                    title="Per-device authenticity & cursor patterns"
+                                    text="Each device is evaluated separately so automated input on one machine cannot hide behind human work on another."
+                                />
                             </span>
                             <span className="text-xs text-slate-400">
                                 {devices.length} active devices evaluated independently

@@ -1,6 +1,7 @@
 import { Activity, Minus, Plus } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent } from "react";
 import { activityCategories as categories, appColor } from "../analytics";
+import { InfoTooltip } from "./InfoTooltip";
 import { activityTracks, deviceCoverage, firstAfter, inputRates, normalizeInputRates, prepareSamples, smoothInputRate, timelineGrid } from "../timeline";
 import type { ActivityInterval, InputSample, TabLabel, TabObservation, UserAction } from "../types";
 
@@ -290,7 +291,13 @@ export function ActivityTimeline({ intervals, inputSamples = emptySamples, actio
           <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-50 text-accent">
             <Activity className="size-5" aria-hidden="true" />
           </span>
-          <h2 id="activity-timeline-heading" className="font-semibold tracking-tight">Activity timeline</h2>
+          <div className="flex items-center gap-1.5">
+            <h2 id="activity-timeline-heading" className="font-semibold tracking-tight">Activity timeline</h2>
+            <InfoTooltip
+              title="Activity timeline"
+              text="Shows active apps, predicted categories, online coverage, and live keyboard/mouse activity. Click any bar to inspect or correct its category, or scroll/drag to zoom."
+            />
+          </div>
         </div>
         <div className="flex items-center gap-2 text-sm">
           <button type="button" aria-label="Zoom out" disabled={zoom <= 1} onClick={() => zoomAt(2)} className="rounded-md border border-black/10 p-2 disabled:opacity-35"><Minus className="size-4" /></button>

@@ -2,6 +2,7 @@ import { useLayoutEffect, useMemo, useRef } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { BarChart3 } from "lucide-react";
 import { buildAppActivityChart, formatDuration } from "../analytics";
+import { InfoTooltip } from "./InfoTooltip";
 import type { UserAction } from "../types";
 
 interface AppActivityChartProps {
@@ -39,9 +40,12 @@ export function AppActivityChart({ actions, rangeStart, rangeEnd }: AppActivityC
           <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-50 text-accent">
             <BarChart3 className="size-5" aria-hidden="true" />
           </span>
-          <div>
+          <div className="flex items-center gap-1.5">
             <h2 className="font-semibold tracking-tight">Application activity</h2>
-
+            <InfoTooltip
+              title="Application activity"
+              text="Share of active time spent in each app, grouped into 15-minute intervals. Overlapping activity across multiple devices is merged without double-counting."
+            />
           </div>
         </div>
         <div className="shrink-0 sm:text-right">
