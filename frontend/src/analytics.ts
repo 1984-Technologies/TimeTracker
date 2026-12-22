@@ -1,9 +1,12 @@
-import type { ObservationType, UserAction, UserActionKind } from "./types";
+import type { ActivityLabel, ObservationType, UserAction, UserActionKind } from "./types";
+
+export const HEARTBEAT_TIMEOUT_MS = 90_000;
 
 export const eventKindOptions = [
   { value: "CollectorStarted", label: "Collector started" },
   { value: "CollectorStopped", label: "Collector stopped" },
   { value: "Heartbeat", label: "Heartbeat" },
+  { value: "SensorHeartbeat", label: "Sensor heartbeat" },
   { value: "IdleChanged", label: "Idle state changed" },
   { value: "FocusedApplicationChanged", label: "Application changed" },
   { value: "AdapterStatus", label: "Adapter status" },
@@ -13,6 +16,7 @@ export type EventKindName = (typeof eventKindOptions)[number]["value"];
 
 export function actionKindName(kind: UserActionKind): EventKindName {
   if (typeof kind === "string") return kind;
+  if ("SensorHeartbeat" in kind) return "SensorHeartbeat";
   if ("IdleChanged" in kind) return "IdleChanged";
   if ("FocusedApplicationChanged" in kind) return "FocusedApplicationChanged";
   return "AdapterStatus";
@@ -26,26 +30,41 @@ export function sortActionsNewestFirst(actions: UserAction[]): UserAction[] {
 
 export interface SensorStatus {
   observationType: ObservationType;
-  adapterId: string;
+  adapterId?: string;
   available: boolean;
   reason?: string;
   occurredAt: string;
   deviceId: string;
 }
 
-export function deriveSensorStatuses(actions: UserAction[]): SensorStatus[] {
+export function deriveSensorStatuses(actions: UserAction[], now?: number): SensorStatus[] {
   const latestByType = new Map<ObservationType, SensorStatus>();
 
   for (const action of sortActionsNewestFirst(actions)) {
-    if (typeof action.kind === "string" || !("AdapterStatus" in action.kind)) continue;
-
+    if (typeof action.kind === "string") continue;
+    const recentlySeen = now === undefined || now - Date.parse(action.occurred_at) <= HEARTBEAT_TIMEOUT_MS;
+    if ("SensorHeartbeat" in action.kind) {
+      const observationType = action.kind.SensorHeartbeat.observation_type;
+      if (!latestByType.has(observationType)) {
+        latestByType.set(observationType, {
+          observationType,
+          available: recentlySeen,
+          reason: recentlySeen ? undefined : "Heartbeat expired",
+          occurredAt: action.occurred_at,
+          deviceId: action.device_id,
+        });
+      }
+      continue;
+    }
+    if (!("AdapterStatus" in action.kind)) continue;
     const adapter = action.kind.AdapterStatus;
     if (latestByType.has(adapter.observation_type)) continue;
 
     latestByType.set(adapter.observation_type, {
       observationType: adapter.observation_type,
       adapterId: adapter.adapter_id,
-      available: adapter.status === "Available",
+      available: adapter.status === "Available" && recentlySeen &&
+        (now === undefined || adapter.observation_type !== "BrowserActivity"),
       reason:
         adapter.status === "Available" ? undefined : adapter.status.Unavailable.reason,
       occurredAt: action.occurred_at,
@@ -59,16 +78,23 @@ export function deriveSensorStatuses(actions: UserAction[]): SensorStatus[] {
 }
 
 const BUCKET_MS = 15 * 60 * 1000;
-const appColors = [
-  "#237a63",
-  "#4f6fa8",
-  "#d28a3c",
-  "#8b65a5",
-  "#c75d69",
-  "#4d8d9b",
-  "#7b8c45",
-  "#9a6a4a",
-];
+export const activityCategories: Record<ActivityLabel, [string, string]> = {
+  deep_work: ["Work", "#237a63"],
+  communication: ["Communication", "#4f6fa8"],
+  distraction: ["Distraction", "#c75d69"],
+  uncategorized: ["Uncategorized", "#94a3b8"],
+  idle: ["Idle", "#64736f"],
+};
+
+export function appColor(name: string): string {
+  const key = name.trim().toLowerCase();
+  let hash = 2166136261;
+  for (let index = 0; index < key.length; index++) {
+    hash = Math.imul(hash ^ key.charCodeAt(index), 16777619);
+  }
+  const hue = (hash >>> 0) % 360;
+  return `hsl(${hue}, 55%, 39%)`;
+}
 
 export interface AppSeries {
   key: string;
@@ -89,30 +115,6 @@ export interface AppActivityChartData {
   buckets: AppActivityBucket[];
   series: AppSeries[];
   totalActiveMilliseconds: number;
-}
-
-function addActiveInterval(
-  bucketDurations: Map<number, Map<string, number>>,
-  appTotals: Map<string, number>,
-  appId: string,
-  start: number,
-  end: number,
-): void {
-  let cursor = start;
-
-  while (cursor < end) {
-    const bucketStart = Math.floor(cursor / BUCKET_MS) * BUCKET_MS;
-    const segmentEnd = Math.min(end, bucketStart + BUCKET_MS);
-    const duration = segmentEnd - cursor;
-    const durations = bucketDurations.get(bucketStart);
-
-    if (durations) {
-      durations.set(appId, (durations.get(appId) ?? 0) + duration);
-      appTotals.set(appId, (appTotals.get(appId) ?? 0) + duration);
-    }
-
-    cursor = segmentEnd;
-  }
 }
 
 function bucketLabels(timestamp: number, rangeMilliseconds: number) {
@@ -159,42 +161,93 @@ export function buildAppActivityChart(
   }
 
   const appTotals = new Map<string, number>();
-  const orderedActions = [...actions]
-    .filter((action) => {
-      const timestamp = Date.parse(action.occurred_at);
-      return timestamp >= start && timestamp <= end;
-    })
-    .sort((left, right) => Date.parse(left.occurred_at) - Date.parse(right.occurred_at));
+  const actionsByDevice = new Map<string, UserAction[]>();
+  for (const action of actions) {
+    const timestamp = Date.parse(action.occurred_at);
+    if (timestamp < start || timestamp > end) continue;
+    const list = actionsByDevice.get(action.device_id);
+    if (list) list.push(action);
+    else actionsByDevice.set(action.device_id, [action]);
+  }
 
-  let cursor = start;
-  let activeApp: string | null = null;
-  let idle = false;
-  let collectorRunning = true;
+  interface ActiveAppSpan {
+    start: number;
+    end: number;
+    appId: string;
+  }
 
-  for (const action of orderedActions) {
-    const timestamp = Math.min(end, Math.max(start, Date.parse(action.occurred_at)));
-    if (activeApp && !idle && collectorRunning && timestamp > cursor) {
-      addActiveInterval(bucketDurations, appTotals, activeApp, cursor, timestamp);
+  const allSpans: ActiveAppSpan[] = [];
+  for (const deviceActions of actionsByDevice.values()) {
+    deviceActions.sort(
+      (left, right) => Date.parse(left.occurred_at) - Date.parse(right.occurred_at),
+    );
+
+    let cursor = start;
+    let activeApp: string | null = null;
+    let idle = false;
+    let collectorRunning = true;
+
+    for (const action of deviceActions) {
+      const timestamp = Math.min(end, Math.max(start, Date.parse(action.occurred_at)));
+      if (activeApp && !idle && collectorRunning && timestamp > cursor) {
+        allSpans.push({ start: cursor, end: timestamp, appId: activeApp });
+      }
+      cursor = timestamp;
+
+      if (action.kind === "CollectorStarted") {
+        collectorRunning = true;
+      } else if (action.kind === "CollectorStopped") {
+        collectorRunning = false;
+        activeApp = null;
+      } else if (typeof action.kind !== "string" && "IdleChanged" in action.kind) {
+        idle = action.kind.IdleChanged.idle;
+      } else if (
+        typeof action.kind !== "string" &&
+        "FocusedApplicationChanged" in action.kind
+      ) {
+        activeApp = action.kind.FocusedApplicationChanged.app_id;
+      }
     }
-    cursor = timestamp;
 
-    if (action.kind === "CollectorStarted") {
-      collectorRunning = true;
-    } else if (action.kind === "CollectorStopped") {
-      collectorRunning = false;
-      activeApp = null;
-    } else if (typeof action.kind !== "string" && "IdleChanged" in action.kind) {
-      idle = action.kind.IdleChanged.idle;
-    } else if (
-      typeof action.kind !== "string" &&
-      "FocusedApplicationChanged" in action.kind
-    ) {
-      activeApp = action.kind.FocusedApplicationChanged.app_id;
+    if (activeApp && !idle && collectorRunning && cursor < end) {
+      allSpans.push({ start: cursor, end, appId: activeApp });
     }
   }
 
-  if (activeApp && !idle && collectorRunning && cursor < end) {
-    addActiveInterval(bucketDurations, appTotals, activeApp, cursor, end);
+  // Sweep-line union across devices so overlapping active time is not double-counted.
+  const boundaries = [...new Set(allSpans.flatMap((span) => [span.start, span.end]))].sort(
+    (left, right) => left - right,
+  );
+  for (let i = 0; i < boundaries.length - 1; i++) {
+    const sliceStart = boundaries[i];
+    const sliceEnd = boundaries[i + 1];
+    if (sliceStart >= sliceEnd) continue;
+
+    const activeApps = new Set<string>();
+    for (const span of allSpans) {
+      if (span.start <= sliceStart && span.end >= sliceEnd) {
+        activeApps.add(span.appId);
+      }
+    }
+    if (activeApps.size === 0) continue;
+
+    const share = (sliceEnd - sliceStart) / activeApps.size;
+    for (const appId of activeApps) {
+      const sliceDurationStart = sliceStart;
+      let cursor = sliceDurationStart;
+      while (cursor < sliceEnd) {
+        const bucketStart = Math.floor(cursor / BUCKET_MS) * BUCKET_MS;
+        const segmentEnd = Math.min(sliceEnd, bucketStart + BUCKET_MS);
+        const fraction = (segmentEnd - cursor) / (sliceEnd - sliceStart);
+        const duration = share * fraction;
+        const durations = bucketDurations.get(bucketStart);
+        if (durations) {
+          durations.set(appId, (durations.get(appId) ?? 0) + duration);
+          appTotals.set(appId, (appTotals.get(appId) ?? 0) + duration);
+        }
+        cursor = segmentEnd;
+      }
+    }
   }
 
   const series = [...appTotals.entries()]
@@ -202,7 +255,7 @@ export function buildAppActivityChart(
     .map(([appId, totalMilliseconds], index) => ({
       key: `app${index}`,
       appId,
-      color: appColors[index % appColors.length],
+      color: appColor(appId),
       totalMilliseconds,
     }));
   const seriesByApp = new Map(series.map((item) => [item.appId, item]));

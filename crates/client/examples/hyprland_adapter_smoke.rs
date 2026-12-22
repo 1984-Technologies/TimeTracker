@@ -36,6 +36,7 @@ async fn main() -> Result<(), timetracker_client::ClientError> {
             event = events.recv() => match event {
                 Some(AdapterOutput::Observation(observation)) => println!("[OBS] {observation:?}"),
                 Some(AdapterOutput::Status { adapter_id, observation_type, status }) => println!("[STATUS] {adapter_id} ({observation_type:?}): {status:?}"),
+                Some(AdapterOutput::SensorHeartbeat(kind)) => println!("[HEARTBEAT] {kind:?}"),
                 None => break,
             }
         }

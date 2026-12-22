@@ -4,10 +4,10 @@ use timetracker_model::{AdapterStatus, DeviceId, Event, EventId, EventKind, Obse
 use timetracker_proto::metrics::{
     ActiveBrowserTabChangedMessage, ActiveBrowserTabTitleChangedMessage, AdapterStatusMessage,
     BrowserWindowFocusChangedMessage, EventMessage, FocusedApplicationChangedMessage,
-    KeyboardButtonPressedMessage, MouseClickedMessage, MouseKeyboardActivitySummaryMessage,
-    MouseMovedMessage, ObservationTypeProto, UploadEventsRequest, UploadEventsResponse,
-    adapter_status_message, client_metrics_uploader_client::ClientMetricsUploaderClient,
-    event_message,
+    KeyboardButtonPressedMessage, KinematicSummaryMessage, MouseClickedMessage,
+    MouseKeyboardActivitySummaryMessage, MouseMovedMessage, ObservationTypeProto,
+    UploadEventsRequest, UploadEventsResponse, adapter_status_message,
+    client_metrics_uploader_client::ClientMetricsUploaderClient, event_message,
 };
 
 use tonic::{
@@ -149,27 +149,15 @@ fn event_to_proto(event: &Event) -> Result<EventMessage, ClientError> {
         EventKind::CollectorStarted => event_message::Kind::CollectorStarted(true),
         EventKind::CollectorStopped => event_message::Kind::CollectorStopped(true),
         EventKind::Heartbeat => event_message::Kind::Heartbeat(true),
+        EventKind::SensorHeartbeat { observation_type } => {
+            event_message::Kind::SensorHeartbeat(observation_type_to_proto(observation_type))
+        }
         EventKind::Observation(observation) => observation_to_proto(observation),
         EventKind::AdapterStatus {
             adapter_id,
             observation_type,
             status,
         } => {
-            let observation_type = match observation_type {
-                timetracker_model::ObservationType::Idle => ObservationTypeProto::Idle,
-                timetracker_model::ObservationType::FocusedApplication => {
-                    ObservationTypeProto::FocusedApplication
-                }
-                timetracker_model::ObservationType::Keyboard => ObservationTypeProto::Keyboard,
-                timetracker_model::ObservationType::MouseClick => ObservationTypeProto::MouseClick,
-                timetracker_model::ObservationType::MouseMove => ObservationTypeProto::MouseMove,
-                timetracker_model::ObservationType::BrowserActivity => {
-                    ObservationTypeProto::BrowserActivity
-                }
-                timetracker_model::ObservationType::MouseKeyboardActivity => {
-                    ObservationTypeProto::MouseKeyboardActivity
-                }
-            };
             let status = match status {
                 AdapterStatus::Available => adapter_status_message::Status::Available(true),
                 AdapterStatus::Unavailable { reason } => {
@@ -179,7 +167,7 @@ fn event_to_proto(event: &Event) -> Result<EventMessage, ClientError> {
 
             event_message::Kind::AdapterStatus(AdapterStatusMessage {
                 adapter_id: adapter_id.clone(),
-                observation_type: observation_type.into(),
+                observation_type: observation_type_to_proto(observation_type),
                 status: Some(status),
             })
         }
@@ -193,15 +181,37 @@ fn event_to_proto(event: &Event) -> Result<EventMessage, ClientError> {
     })
 }
 
+fn observation_type_to_proto(observation_type: &timetracker_model::ObservationType) -> i32 {
+    let value = match observation_type {
+        timetracker_model::ObservationType::Idle => ObservationTypeProto::Idle,
+        timetracker_model::ObservationType::FocusedApplication => {
+            ObservationTypeProto::FocusedApplication
+        }
+        timetracker_model::ObservationType::Keyboard => ObservationTypeProto::Keyboard,
+        timetracker_model::ObservationType::MouseClick => ObservationTypeProto::MouseClick,
+        timetracker_model::ObservationType::MouseMove => ObservationTypeProto::MouseMove,
+        timetracker_model::ObservationType::BrowserActivity => {
+            ObservationTypeProto::BrowserActivity
+        }
+        timetracker_model::ObservationType::MouseKeyboardActivity => {
+            ObservationTypeProto::MouseKeyboardActivity
+        }
+    };
+    value.into()
+}
+
 fn observation_to_proto(observation: &ObservationKind) -> event_message::Kind {
     match observation {
         ObservationKind::IdleChanged { idle } => event_message::Kind::IdleChanged(*idle),
-        ObservationKind::FocusedApplicationChanged { app_id, title } => {
-            event_message::Kind::FocusedApplicationChanged(FocusedApplicationChangedMessage {
-                app_id: app_id.clone(),
-                title: title.clone(),
-            })
-        }
+        ObservationKind::FocusedApplicationChanged {
+            app_id,
+            title,
+            embedding_gemma_2,
+        } => event_message::Kind::FocusedApplicationChanged(FocusedApplicationChangedMessage {
+            app_id: app_id.clone(),
+            title: title.clone(),
+            embedding_gemma_2: embedding_gemma_2.iter().copied().map(i32::from).collect(),
+        }),
         ObservationKind::KeyboardButtonPressed { key } => {
             event_message::Kind::KeyboardButtonPressed(KeyboardButtonPressedMessage {
                 key: key.clone(),
@@ -225,23 +235,31 @@ fn observation_to_proto(observation: &ObservationKind) -> event_message::Kind {
             window_id,
             tab_id,
             title,
+            domain,
+            embedding_gemma_2,
         } => event_message::Kind::ActiveBrowserTabChanged(ActiveBrowserTabChangedMessage {
             source_id: source_id.clone(),
             window_id: *window_id,
             tab_id: *tab_id,
             title: title.clone(),
+            domain: domain.clone(),
+            embedding_gemma_2: embedding_gemma_2.iter().copied().map(i32::from).collect(),
         }),
         ObservationKind::ActiveBrowserTabTitleChanged {
             source_id,
             window_id,
             tab_id,
             title,
+            domain,
+            embedding_gemma_2,
         } => {
             event_message::Kind::ActiveBrowserTabTitleChanged(ActiveBrowserTabTitleChangedMessage {
                 source_id: source_id.clone(),
                 window_id: *window_id,
                 tab_id: *tab_id,
                 title: title.clone(),
+                domain: domain.clone(),
+                embedding_gemma_2: embedding_gemma_2.iter().copied().map(i32::from).collect(),
             })
         }
         ObservationKind::BrowserWindowFocusChanged {
@@ -258,12 +276,22 @@ fn observation_to_proto(observation: &ObservationKind) -> event_message::Kind {
             mouse_click_count,
             mouse_move_count,
             window_duration_ms,
+            kinematics,
         } => {
             event_message::Kind::MouseKeyboardActivitySummary(MouseKeyboardActivitySummaryMessage {
                 keypress_count: *keypress_count,
                 mouse_click_count: *mouse_click_count,
                 mouse_move_count: *mouse_move_count,
                 window_duration_ms: *window_duration_ms,
+                kinematics: kinematics.map(|k| KinematicSummaryMessage {
+                    trajectory_count: k.trajectory_count,
+                    mean_throughput_mbps: k.mean_throughput_mbps,
+                    throughput_variance_mbps2: k.throughput_variance_mbps2,
+                    mean_velocity_asymmetry_bps: k.mean_velocity_asymmetry_bps,
+                    mean_straightness_ratio_bps: k.mean_straightness_ratio_bps,
+                    mean_pre_click_hover_ms: k.mean_pre_click_hover_ms,
+                    approach_angle_alignment_bps: k.approach_angle_alignment_bps,
+                }),
             })
         }
     }
@@ -298,6 +326,7 @@ mod tests {
             device_id: DeviceId(Uuid::new_v4()),
             occurred_at: OffsetDateTime::UNIX_EPOCH,
             kind: EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                embedding_gemma_2: vec![123; timetracker_model::EMBEDDING_GEMMA_2_DIMENSIONS],
                 app_id: "com.example.App".to_owned(),
                 title: None,
             }),
@@ -309,6 +338,10 @@ mod tests {
         };
         assert_eq!(app.app_id, "com.example.App");
         assert_eq!(app.title, None);
+        assert_eq!(
+            app.embedding_gemma_2,
+            vec![123; timetracker_model::EMBEDDING_GEMMA_2_DIMENSIONS]
+        );
     }
 
     struct MockUploader {

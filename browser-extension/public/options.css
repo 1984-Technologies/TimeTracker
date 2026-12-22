@@ -140,3 +140,12 @@ button:focus-visible, #titles:focus-visible { outline: 2px solid var(--accent); 
   .token-row, .port-row { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .checkbox-row { grid-template-columns: minmax(0, 1fr) auto; }
 }
+
+.embedding-settings {
+  margin-block-start: 32px;
+  padding-block-start: 20px;
+  border-top: 1px solid var(--divider);
+}
+.embedding-settings h2 { margin: 0; font-size: 15px; }
+.embedding-settings p { margin-block: 6px 0; color: var(--muted); }
+.embedding-settings .row { grid-template-columns: minmax(0, 1fr) auto; }

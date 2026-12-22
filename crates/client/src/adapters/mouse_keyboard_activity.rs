@@ -201,20 +201,22 @@ impl DesktopAdapter for MouseKeyboardActivityAdapter {
 
                 _ = ticker.tick() => {
                     let duration = window_started.elapsed();
-                    let summary = window.summary_and_reset(duration);
-
                     window_started = Instant::now();
 
-                    if output
-                        .send(AdapterOutput::Observation(Observation {
-                            occurred_at: OffsetDateTime::now_utc(),
-                            kind: summary,
-                        }))
-                        .await
-                        .is_err()
-                    {
-                        can_send = false;
-                        stopping_children = true;
+                    if !window.is_empty() {
+                        let summary = window.summary_and_reset(duration);
+
+                        if output
+                            .send(AdapterOutput::Observation(Observation {
+                                occurred_at: OffsetDateTime::now_utc(),
+                                kind: summary,
+                            }))
+                            .await
+                            .is_err()
+                        {
+                            can_send = false;
+                            stopping_children = true;
+                        }
                     }
                 }
 
@@ -304,8 +306,9 @@ async fn handle_child_output(
     output: &mpsc::Sender<AdapterOutput>,
 ) -> ChildOutputResult {
     match event {
+        AdapterOutput::SensorHeartbeat(_) => ChildOutputResult::Continue,
         AdapterOutput::Observation(observation) => {
-            window.record(&observation.kind);
+            window.record(&observation);
             ChildOutputResult::Continue
         }
 
@@ -533,6 +536,7 @@ mod tests {
             mouse_click_count,
             mouse_move_count,
             window_duration_ms,
+            ..
         } = observation.kind
         else {
             panic!("unexpected observation kind");

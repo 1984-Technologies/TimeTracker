@@ -33,12 +33,14 @@ export class ExtensionApp {
   private async initialize(browser: BrowserFamily, createSocket?: (url: string) => Socket): Promise<void> {
     const identity = await loadIdentity(this.api);
     this.settings = await loadSettings(this.api);
+    const snapshot = () => {
+      const epoch = this.connectionEpoch;
+      void this.collector.snapshot(() => this.connection?.state === "connected" && this.connectionEpoch === epoch).catch(() => {});
+    };
     this.connection = new ClientConnection(identity.sourceId, browser, {
       stateChanged: () => { this.connectionEpoch++; },
-      ready: () => {
-        const epoch = this.connectionEpoch;
-        void this.collector.snapshot(() => this.connection?.state === "connected" && this.connectionEpoch === epoch).catch(() => {});
-      },
+      ready: snapshot,
+      embeddingsReady: snapshot,
       rejected: () => {
         const revision = this.settings.revision;
         // Persist rejection across worker/browser restarts without duplicating the secret.
@@ -61,6 +63,8 @@ export class ExtensionApp {
     return {
       state: this.connection?.state ?? "not_paired",
       hasToken: !!this.settings.token,
+      embeddingsEnabled: this.settings.embeddings === true,
+      embeddingState: this.connection?.embeddings ?? "disabled",
       startupFailed: this.startupFailed,
     };
   }
@@ -72,9 +76,15 @@ export class ExtensionApp {
     const message = value as Record<string, unknown>;
     if (message.type === "status") return { ok: true, ...this.status() };
     if (message.type === "settings") return { ok: true, ...this.status(), settings: this.settings };
-    if (!["save", "forget", "retry"].includes(String(message.type))) return { ok: false, error: "Unknown settings action." };
+    if (!["save", "forget", "retry", "embeddings"].includes(String(message.type))) return { ok: false, error: "Unknown settings action." };
     return this.serialize(async () => {
-      if (message.type === "save") {
+      if (message.type === "embeddings") {
+        if (typeof message.enabled !== "boolean") return { ok: false, error: "Invalid embeddings setting." };
+        const next = { ...this.settings, embeddings: message.enabled };
+        await this.api.storage.local.set({ settings: next });
+        this.settings = next;
+        this.connection?.setEmbeddings(message.enabled);
+      } else if (message.type === "save") {
         let token: string;
         let port: number;
         try {
@@ -84,7 +94,7 @@ export class ExtensionApp {
         } catch (error) {
           return { ok: false, error: error instanceof Error ? error.message : "Check your settings." };
         }
-        const next: Settings = { token, port, collectTitles: message.collectTitles as boolean, revision: crypto.randomUUID() };
+        const next: Settings = { ...this.settings, token, port, collectTitles: message.collectTitles as boolean, revision: crypto.randomUUID() };
         await this.api.storage.local.set({ settings: next, blockedRevision: "" });
         this.settings = next;
         this.connection?.configure(next);

@@ -8,7 +8,7 @@ use crate::{
 use axum::{
     Extension, Json, Router,
     extract::{ConnectInfo, Path, Request, State, rejection::JsonRejection},
-    http::StatusCode,
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, patch, post},
@@ -50,6 +50,10 @@ impl HttpAuthApi {
     }
     pub fn router(&self) -> Router {
         let private = Router::new()
+            .route("/api/auth/session", get(|Extension(claims): Extension<JwtClaims>| async move {
+                let now = time::OffsetDateTime::now_utc().unix_timestamp() as u64;
+                Json(serde_json::json!({ "expires_in": claims.exp.saturating_sub(now) }))
+            }))
             .route("/api/auth/me", get(|State(api): State<Arc<Self>>, Extension(claims): Extension<JwtClaims>| async move { api.current_admin(claims).await.map(Json) }))
             .route("/api/admins", get(|State(api): State<Arc<Self>>| async move { api.list_admins().await.map(Json) })
                 .post(|State(api): State<Arc<Self>>, data: JsonBody<AdminLoginRequest>| async move { Ok::<_, ApiError>((StatusCode::CREATED, Json(api.create_admin(body(data)?).await?))) }))
@@ -69,6 +73,25 @@ impl HttpAuthApi {
                 ),
             )
             .route(
+                "/api/auth/session",
+                post(
+                    |State(api): State<Arc<Self>>,
+                     headers: HeaderMap,
+                     data: JsonBody<AdminLoginRequest>| async move {
+                        let secure = require_dashboard_origin(&headers)?;
+                        let session = api.login_admin(body(data)?).await?;
+                        Ok::<_, ApiError>((
+                            [(
+                                header::SET_COOKIE,
+                                session_cookie(&session.access_token, session.expires_in, secure)?,
+                            )],
+                            [(header::CACHE_CONTROL, "no-store")],
+                            Json(serde_json::json!({ "expires_in": session.expires_in })),
+                        ))
+                    },
+                ),
+            )
+            .route(
                 "/api/devices/login",
                 post(
                     |State(api): State<Arc<Self>>, data: JsonBody<DeviceCredentials>| async move {
@@ -80,6 +103,19 @@ impl HttpAuthApi {
                 Arc::new(Mutex::new(HashMap::new())),
                 limit_login,
             ))
+            .route(
+                "/api/auth/logout",
+                post(|headers: HeaderMap| async move {
+                    let secure = require_dashboard_origin(&headers)?;
+                    Ok::<_, ApiError>((
+                        StatusCode::NO_CONTENT,
+                        [
+                            (header::SET_COOKIE, session_cookie("", 0, secure)?),
+                            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+                        ],
+                    ))
+                }),
+            )
             .route(
                 "/api/devices/register",
                 post(
@@ -197,24 +233,90 @@ impl HttpAuthApi {
     }
 }
 
+fn require_dashboard_origin(headers: &HeaderMap) -> Result<bool, ApiError> {
+    let origin = super::dashboard_origin()?;
+    if headers.get(header::ORIGIN) != Some(&origin) {
+        return Err(ApiError::Forbidden);
+    }
+    if origin.as_bytes().starts_with(b"https://") {
+        return Ok(true);
+    }
+    let url = url::Url::parse(origin.to_str().map_err(|_| ApiError::Forbidden)?)
+        .map_err(|_| ApiError::Forbidden)?;
+    match url.host() {
+        Some(url::Host::Domain("localhost")) => Ok(false),
+        Some(url::Host::Ipv4(ip)) if ip.is_loopback() => Ok(false),
+        Some(url::Host::Ipv6(ip)) if ip.is_loopback() => Ok(false),
+        _ => Err(ApiError::BadRequest(
+            "Dashboard sessions require HTTPS outside localhost".into(),
+        )),
+    }
+}
+
+fn cookie_name(secure: bool) -> &'static str {
+    if secure {
+        "__Host-timetracker_admin"
+    } else {
+        "timetracker_admin"
+    }
+}
+
+fn session_cookie(token: &str, expires_in: u64, secure: bool) -> Result<HeaderValue, ApiError> {
+    let secure_flag = if secure { "; Secure" } else { "" };
+    format!(
+        "{}={token}; Max-Age={expires_in}; Path=/; HttpOnly; SameSite=Lax{secure_flag}",
+        cookie_name(secure),
+    )
+    .parse()
+    .map_err(|_| BackendError::Internal("Could not set dashboard session cookie".into()).into())
+}
+
+fn cookie_token(headers: &HeaderMap) -> Result<&str, ApiError> {
+    let secure = super::dashboard_origin()?
+        .as_bytes()
+        .starts_with(b"https://");
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|cookie| cookie.trim().split_once('='))
+        .find_map(|(name, token)| {
+            (name == cookie_name(secure) && !token.is_empty()).then_some(token)
+        })
+        .ok_or(ApiError::Unauthorized)
+}
+
 pub async fn authenticate_http(
     State(auth): State<Arc<AuthService>>,
     mut request: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
-    let token = request
-        .headers()
-        .get("authorization")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .ok_or(ApiError::Unauthorized)?;
+    let headers = request.headers();
+    let token = if let Some(authorization) = headers.get(header::AUTHORIZATION) {
+        authorization
+            .to_str()
+            .ok()
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .ok_or(ApiError::Unauthorized)?
+    } else {
+        let token = cookie_token(headers)?;
+        if !matches!(*request.method(), Method::GET | Method::HEAD) {
+            require_dashboard_origin(headers)?;
+        }
+        token
+    };
     let claims = auth.validate_token(token)?;
     if claims.kind != PrincipalKind::Admin {
         return Err(ApiError::Forbidden);
     }
     auth.authorize(&claims).await?;
     request.extensions_mut().insert(claims);
-    Ok(next.run(request).await)
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
 }
 
 #[allow(

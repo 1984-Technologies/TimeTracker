@@ -65,3 +65,53 @@ test("status explains client unreachability and token regeneration without rende
   dom.window.document.querySelector<HTMLButtonElement>("#retry")!.click(); await flush();
   assert.equal(dom.window.document.querySelector("#status")!.textContent, "Client unreachable");
 });
+
+test("local embeddings toggle persists and takes effect on the paired socket", async (t) => {
+  const html = await readFile(new URL("../public/options.html", import.meta.url), "utf8");
+  const dom = new JSDOM(html);
+  const doc = dom.window.document;
+  const f = fakeApi();
+  const sockets: FakeSocket[] = [];
+  new ExtensionApp(f.api, "chromium", () => {
+    const socket = new FakeSocket();
+    sockets.push(socket);
+    return socket;
+  });
+  const dispose = await mountOptions(doc, f.api);
+  t.after(() => { dispose(); dom.window.close(); });
+  const toggle = doc.querySelector<HTMLInputElement>("#embeddings")!;
+  const status = doc.querySelector("#embedding-state")!;
+  assert.equal(toggle.checked, false);
+  doc.querySelector<HTMLInputElement>("#token")!.value = TOKEN;
+  doc.querySelector("form")!.dispatchEvent(new dom.window.Event("submit", { cancelable: true }));
+  await flush();
+
+  const socket = sockets[0]!;
+  socket.open();
+  socket.receive({ v: 1, type: "ready", embeddings: true });
+  toggle.click();
+  await flush();
+  assert.deepEqual(socket.sent.at(-1), { v: 1, type: "embedding_settings", enabled: true });
+  assert.match(status.textContent!, /Preparing/);
+
+  socket.receive({ v: 1, type: "embedding_status", status: "ready" });
+  const reopened = new JSDOM(html);
+  const disposeReopened = await mountOptions(reopened.window.document, f.api);
+  t.after(() => { disposeReopened(); reopened.window.close(); });
+  assert.equal(reopened.window.document.querySelector<HTMLInputElement>("#embeddings")!.checked, true);
+  assert.equal(reopened.window.document.querySelector("#embedding-state")!.textContent, "Local model ready");
+
+  toggle.click();
+  await flush();
+  assert.deepEqual(socket.sent.at(-1), { v: 1, type: "embedding_settings", enabled: false });
+  assert.equal(status.textContent, "Off");
+  assert.equal(sockets.length, 1);
+  doc.querySelector<HTMLButtonElement>("#retry")!.click();
+  await flush();
+  const replacement = sockets[1]!;
+  replacement.open();
+  replacement.receive({ v: 1, type: "ready", embeddings: true });
+  assert.ok(replacement.sent.every((message) => message.type !== "embedding_settings"));
+  doc.querySelector<HTMLButtonElement>("#forget")!.click();
+  await flush();
+});

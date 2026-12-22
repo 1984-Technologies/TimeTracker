@@ -26,6 +26,7 @@ async fn main() {
     let output_task = tokio::spawn(async move {
         while let Some(output) = output_rx.recv().await {
             match output {
+                AdapterOutput::SensorHeartbeat(kind) => println!("[HEARTBEAT] {kind:?}"),
                 AdapterOutput::Observation(observation) => {
                     println!("[OBS] {observation:?}");
                 }

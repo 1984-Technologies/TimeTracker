@@ -20,6 +20,7 @@ pub mod kde;
 
 pub enum AdapterOutput {
     Observation(Observation),
+    SensorHeartbeat(ObservationType),
     Status {
         adapter_id: &'static str,
         observation_type: ObservationType,

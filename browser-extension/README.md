@@ -50,6 +50,10 @@ never account sync, URLs, logs, status messages, or event payloads. **Forget tok
 removes the saved credential and closes the socket. Settings are restored after
 restart; saving a replacement reconnects without changing source identity.
 
+Enable **Use local embeddings** in the same settings screen to download the
+model on the paired desktop client. The setting takes effect on the active
+connection. Turn it off to stop embedding while keeping the downloaded model.
+
 After **regenerating the token in the client**, paste the new value and choose
 **Save and Connect**. An `invalid_token` error pauses automatic retries (including
 worker and browser restarts) until you replace the saved token or choose **Retry connection**.

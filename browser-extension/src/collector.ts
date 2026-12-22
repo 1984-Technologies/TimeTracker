@@ -1,7 +1,18 @@
 import type { BrowserWindow, ExtensionApi, Tab } from "./browser";
 import { validId, type BrowserEvent } from "./protocol";
 
-interface Selection { tabId: number; title?: string }
+interface Selection { tabId: number; title?: string; domain?: string }
+
+function pageDomain(url?: string): string | undefined {
+  if (!url) return undefined;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.hostname.toLowerCase().replace(/\.$/, "");
+    }
+  } catch { /* Browser-internal or invalid URL. */ }
+  return undefined;
+}
 
 export class EventCollector {
   private readonly active = new Map<number, Selection>();
@@ -29,12 +40,19 @@ export class EventCollector {
       const revision = this.revisions.get(windowId);
       void this.api.tabs.get(tabId).then((tab) => {
         if (this.revisions.get(windowId) !== revision || tab.incognito) return;
-        this.updateTitle(tabId, windowId, tab.title, at);
+        this.updateMetadata(tabId, windowId, tab.title, pageDomain(tab.url), Math.max(this.now(), at + 1));
       }).catch(() => { /* The tab may have closed before get() completed. */ });
     });
     this.api.tabs.onUpdated.addListener((tabId, change, tab) => {
-      if (tab.incognito || !Object.hasOwn(change, "title")) return;
-      this.updateTitle(tabId, tab.windowId, change.title, this.now());
+      const previous = this.active.get(tab.windowId);
+      if (tab.incognito || previous?.tabId !== tabId) return;
+      const titleChanged = Object.hasOwn(change, "title");
+      const urlChanged = Object.hasOwn(change, "url");
+      if (!titleChanged && !urlChanged) return;
+      this.updateMetadata(tabId, tab.windowId,
+        titleChanged ? change.title : previous.title,
+        urlChanged ? pageDomain(change.url) : previous.domain,
+        this.now());
     });
     this.api.tabs.onRemoved.addListener((tabId, info) => {
       if (this.active.get(info.windowId)?.tabId !== tabId) return;
@@ -53,7 +71,7 @@ export class EventCollector {
         const revision = this.revisions.get(windowId);
         void this.api.tabs.get(addedId).then((tab) => {
           if (this.revisions.get(windowId) === revision && !tab.incognito) {
-            this.updateTitle(addedId, windowId, tab.title, at);
+            this.updateMetadata(addedId, windowId, tab.title, pageDomain(tab.url), Math.max(this.now(), at + 1));
           }
         }).catch(() => {});
       }
@@ -115,7 +133,7 @@ export class EventCollector {
     const tab = window.tabs?.find((tab) => tab.active && !tab.incognito);
     if (!tab || !validId(tab.id)) return;
     this.touch(window.id);
-    const selection = { tabId: tab.id, title: tab.title };
+    const selection = { tabId: tab.id, title: tab.title, domain: pageDomain(tab.url) };
     this.active.set(window.id, selection);
     this.tabEvent("active_tab_changed", window.id, selection, at);
   }
@@ -134,25 +152,32 @@ export class EventCollector {
       if (!tab || !validId(tab.id)) return;
       const previous = this.active.get(windowId);
       if (previous?.tabId === tab.id) {
-        this.updateTitle(tab.id, windowId, tab.title, at);
+        this.updateMetadata(tab.id, windowId, tab.title, pageDomain(tab.url), at);
       } else {
-        const selection = { tabId: tab.id, title: tab.title };
+        const selection = { tabId: tab.id, title: tab.title, domain: pageDomain(tab.url) };
         this.active.set(windowId, selection);
         this.tabEvent("active_tab_changed", windowId, selection, at);
       }
     }).catch(() => { /* Window closure races are expected. */ });
   }
 
-  private updateTitle(tabId: number, windowId: number, title: string | undefined, at: number): void {
+  private updateMetadata(tabId: number, windowId: number, title: string | undefined, domain: string | undefined, at: number): void {
     const selection = this.active.get(windowId);
-    if (!selection || selection.tabId !== tabId || selection.title === title) return;
+    if (!selection || selection.tabId !== tabId) return;
+    const domainChanged = selection.domain !== domain;
+    const titleChanged = selection.title !== title;
+    if (!titleChanged && !domainChanged) return;
     this.touch(windowId);
     selection.title = title;
-    if (this.collectTitles()) this.tabEvent("active_tab_title_changed", windowId, selection, at);
+    selection.domain = domain;
+    if (domainChanged || this.collectTitles()) {
+      this.tabEvent("active_tab_title_changed", windowId, selection, at);
+    }
   }
 
   private tabEvent(kind: "active_tab_changed" | "active_tab_title_changed", windowId: number, selection: Selection, at: number): void {
     this.emit({ kind, window_id: windowId, tab_id: selection.tabId,
+      ...(selection.domain ? { domain: selection.domain } : {}),
       ...(this.collectTitles() && selection.title !== undefined ? { title: selection.title } : {}),
     }, at);
   }

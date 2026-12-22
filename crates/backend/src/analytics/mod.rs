@@ -1,0 +1,1135 @@
+pub mod classifier;
+pub mod detectors;
+pub mod model;
+pub mod ports;
+pub mod probabilistic;
+mod semantic;
+pub mod timeline;
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
+
+use time::OffsetDateTime;
+use timetracker_model::{DeviceId, UserId};
+
+pub use model::{
+    ActivityCategory, ActivityInterval, ActivityLabel, ActivitySegment, AnalyticsError,
+    AnalyticsReport, AnomalyFlag, ClassifierMode, ConfidenceTimelinePoint, DetectorVerdict,
+    DeviceAnalyticsReport, DistributionPoint, HumanConfidenceDistribution, InputBucket,
+    InputSample, KinematicDistributionBucket, KinematicDistributions, KinematicFeatures,
+    ProjectBreakdown, ProjectTimeDistribution, TabCorrection, TabObservation, TaskTimeDistribution,
+    TelemetryEvent, TelemetryKind, WorkContext,
+};
+pub use ports::{ActivityClassifier, AuthenticityDetector, TelemetrySource};
+pub(crate) use timeline::HEARTBEAT_TIMEOUT;
+pub use timeline::build_timeline;
+
+pub struct AnalyticsEngine {
+    source: Arc<dyn TelemetrySource>,
+    classifier: Arc<dyn ActivityClassifier>,
+    detectors: Vec<Arc<dyn AuthenticityDetector>>,
+}
+
+struct ReportClassifier<'a> {
+    mode: ClassifierMode,
+    rules: &'a dyn ActivityClassifier,
+    calibration: &'a semantic::Calibration,
+    app_rules: &'a HashMap<String, ActivityLabel>,
+}
+
+impl ActivityClassifier for ReportClassifier<'_> {
+    fn classify(&self, context: &WorkContext) -> ActivityCategory {
+        let category = self
+            .calibration
+            .manual_category(context)
+            .or_else(|| app_rule(self.app_rules, &context.app_id).and_then(ActivityLabel::category))
+            .unwrap_or_else(|| match self.mode {
+                ClassifierMode::Rules => self.rules.classify(context),
+                ClassifierMode::Embeddings => {
+                    let desktop = classifier::classify_desktop(
+                        &context.app_id,
+                        context.window_title.as_deref(),
+                    );
+                    if desktop != ActivityCategory::Uncategorized {
+                        return desktop;
+                    }
+                    self.calibration
+                        .personal_prediction(context)
+                        .or_else(|| semantic::classify(&context.embedding_gemma_2))
+                        .unwrap_or(ActivityCategory::Uncategorized)
+                }
+            });
+        if let ActivityCategory::DeepWork { project: None } = &category
+            && let ActivityCategory::DeepWork {
+                project: Some(project),
+            } = self.rules.classify(context)
+        {
+            return ActivityCategory::DeepWork {
+                project: Some(project),
+            };
+        }
+        category
+    }
+}
+
+impl AnalyticsEngine {
+    pub fn new(
+        source: Arc<dyn TelemetrySource>,
+        classifier: Arc<dyn ActivityClassifier>,
+        detectors: Vec<Arc<dyn AuthenticityDetector>>,
+    ) -> Self {
+        Self {
+            source,
+            classifier,
+            detectors,
+        }
+    }
+
+    pub async fn analyze_user(
+        &self,
+        user_id: UserId,
+        start: OffsetDateTime,
+        end: OffsetDateTime,
+        mode: ClassifierMode,
+    ) -> Result<AnalyticsReport, AnalyticsError> {
+        self.analyze_user_filtered(user_id, start, end, mode, None)
+            .await
+    }
+
+    pub async fn analyze_user_filtered(
+        &self,
+        user_id: UserId,
+        start: OffsetDateTime,
+        end: OffsetDateTime,
+        mode: ClassifierMode,
+        excluded_devices: Option<&HashSet<DeviceId>>,
+    ) -> Result<AnalyticsReport, AnalyticsError> {
+        if start > end {
+            return Err(AnalyticsError::InvalidRange(
+                "start must be <= end".to_owned(),
+            ));
+        }
+
+        // Не экстраполируем активность в будущее, если `end` задан позже текущего времени
+        let effective_end = end.min(OffsetDateTime::now_utc());
+        if start >= effective_end {
+            return Ok(AnalyticsReport {
+                total_tracked_ms: 0,
+                active_work_ms: 0,
+                idle_time_ms: 0,
+                deep_work_ms: 0,
+                communication_ms: 0,
+                distraction_ms: 0,
+                uncategorized_ms: 0,
+                context_switches: 0,
+                median_focus_streak_ms: 0,
+                longest_deep_work_streak_ms: 0,
+                projects: Vec::new(),
+                overall_human_confidence: None,
+                verdicts: Vec::new(),
+                intervals: Vec::new(),
+                input_samples: Vec::new(),
+                project_distributions: Vec::new(),
+                task_distributions: Vec::new(),
+                confidence_timeline: Vec::new(),
+                human_confidence_distribution: None,
+                kinematic_distributions: None,
+                devices: Vec::new(),
+            });
+        }
+
+        let mut events = self
+            .source
+            .fetch_stream(user_id, start, effective_end)
+            .await?;
+        if let Some(excluded) = excluded_devices {
+            events.retain(|event| !excluded.contains(&event.device_id));
+        }
+        let corrections = self.source.tab_corrections(user_id).await?;
+        let calibration = if corrections.is_empty() {
+            semantic::Calibration::default()
+        } else {
+            tokio::task::spawn_blocking(move || {
+                semantic::Calibration::from_corrections(corrections)
+            })
+            .await
+            .map_err(|err| AnalyticsError::Source(err.to_string()))?
+        };
+        let app_rules: HashMap<_, _> = self.source.app_rules(user_id).await?.into_iter().collect();
+        let classifier = ReportClassifier {
+            mode,
+            rules: self.classifier.as_ref(),
+            calibration: &calibration,
+            app_rules: &app_rules,
+        };
+
+        let mut by_device: BTreeMap<uuid::Uuid, Vec<TelemetryEvent>> = BTreeMap::new();
+        for event in events {
+            by_device.entry(event.device_id.0).or_default().push(event);
+        }
+
+        let mut device_entries: Vec<(DeviceAnalyticsReport, Vec<ActivitySegment>)> = Vec::new();
+        let mut all_input_samples: Vec<InputSample> = Vec::new();
+
+        for (device_uuid, dev_events) in by_device {
+            let device_id = DeviceId(device_uuid);
+            let dev_input_samples: Vec<InputSample> = dev_events
+                .iter()
+                .filter_map(|event| match &event.kind {
+                    TelemetryKind::InputSummary(bucket)
+                        if event.occurred_at >= start
+                            && event.occurred_at <= effective_end
+                            && !bucket.duration.is_zero() =>
+                    {
+                        Some(InputSample {
+                            end: bucket.occurred_at,
+                            duration_ms: duration_to_ms(bucket.duration),
+                            keys: bucket.keypress_count,
+                            clicks: bucket.mouse_click_count,
+                            moves: bucket.mouse_move_count,
+                        })
+                    }
+                    _ => None,
+                })
+                .collect();
+
+            let dev_coverage = timeline::heartbeat_coverage(&dev_events, start, effective_end);
+            let dev_segments = timeline::clip_to_heartbeat_coverage(
+                build_timeline(dev_events, start, effective_end, &classifier),
+                &dev_coverage,
+            );
+
+            if dev_segments.is_empty() && dev_input_samples.is_empty() {
+                continue;
+            }
+
+            let dev_summary = summarize_segments(&dev_segments, start);
+            let dev_verdicts: Vec<DetectorVerdict> = self
+                .detectors
+                .iter()
+                .filter_map(|detector| detector.evaluate(&dev_segments))
+                .collect();
+            let dev_confidence = aggregate_confidence(&dev_verdicts);
+            let dev_confidence_timeline = probabilistic::compute_confidence_timeline(
+                &dev_segments,
+                &dev_verdicts,
+                start,
+                effective_end,
+            );
+            let dev_human_confidence_distribution =
+                probabilistic::compute_human_confidence_distribution(&dev_segments, dev_confidence);
+            let dev_kinematic_distributions =
+                probabilistic::compute_kinematic_distributions(&dev_segments);
+            let dev_intervals = activity_intervals(&dev_segments, &calibration, &app_rules);
+
+            all_input_samples.extend(dev_input_samples.iter().cloned());
+
+            device_entries.push((
+                DeviceAnalyticsReport {
+                    device_id,
+                    total_tracked_ms: duration_to_ms(
+                        dev_summary.active_work + dev_summary.idle_time,
+                    ),
+                    active_work_ms: duration_to_ms(dev_summary.active_work),
+                    idle_time_ms: duration_to_ms(dev_summary.idle_time),
+                    deep_work_ms: duration_to_ms(dev_summary.deep_work),
+                    communication_ms: duration_to_ms(dev_summary.communication),
+                    distraction_ms: duration_to_ms(dev_summary.distraction),
+                    uncategorized_ms: duration_to_ms(dev_summary.uncategorized),
+                    context_switches: dev_summary.context_switches,
+                    median_focus_streak_ms: dev_summary.median_focus_streak_ms,
+                    longest_deep_work_streak_ms: duration_to_ms(dev_summary.longest_deep_streak),
+                    overall_human_confidence: dev_confidence,
+                    verdicts: dev_verdicts,
+                    intervals: dev_intervals,
+                    input_samples: dev_input_samples,
+                    confidence_timeline: dev_confidence_timeline,
+                    human_confidence_distribution: dev_human_confidence_distribution,
+                    kinematic_distributions: dev_kinematic_distributions,
+                },
+                dev_segments,
+            ));
+        }
+
+        device_entries.sort_by(|(a, _), (b, _)| {
+            b.active_work_ms
+                .cmp(&a.active_work_ms)
+                .then_with(|| b.total_tracked_ms.cmp(&a.total_tracked_ms))
+                .then_with(|| a.device_id.0.cmp(&b.device_id.0))
+        });
+
+        let (devices, device_segments): (Vec<_>, Vec<_>) = device_entries.into_iter().unzip();
+        let segment_slices: Vec<&[ActivitySegment]> =
+            device_segments.iter().map(Vec::as_slice).collect();
+        let merged_segments = timeline::merge_device_timelines(&segment_slices);
+
+        let summary = summarize_segments(&merged_segments, start);
+        let mut projects: Vec<ProjectBreakdown> = summary
+            .project_totals
+            .into_values()
+            .filter(|(_, duration)| *duration >= Duration::from_secs(1))
+            .map(|(project, duration)| ProjectBreakdown {
+                project,
+                duration_ms: duration_to_ms(duration),
+            })
+            .collect();
+        projects.sort_by(|a, b| {
+            b.duration_ms
+                .cmp(&a.duration_ms)
+                .then_with(|| a.project.cmp(&b.project))
+        });
+
+        let overall_human_confidence = devices
+            .iter()
+            .filter_map(|device| device.overall_human_confidence)
+            .min_by(f64::total_cmp);
+
+        let primary_suspicion_device = devices.iter().min_by(|a, b| {
+            match (a.overall_human_confidence, b.overall_human_confidence) {
+                (Some(ca), Some(cb)) => ca.total_cmp(&cb),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            }
+        });
+
+        let verdicts = primary_suspicion_device
+            .map(|d| d.verdicts.clone())
+            .unwrap_or_default();
+        let confidence_timeline = primary_suspicion_device
+            .map(|d| d.confidence_timeline.clone())
+            .unwrap_or_default();
+        let human_confidence_distribution =
+            primary_suspicion_device.and_then(|d| d.human_confidence_distribution.clone());
+        let kinematic_distributions =
+            primary_suspicion_device.and_then(|d| d.kinematic_distributions.clone());
+
+        let active_work_ms = duration_to_ms(summary.active_work);
+        let project_distributions =
+            probabilistic::compute_project_distributions(&merged_segments, active_work_ms);
+        let task_distributions =
+            probabilistic::compute_task_distributions(&merged_segments, active_work_ms);
+        let intervals = if devices.len() == 1 {
+            devices[0].intervals.clone()
+        } else {
+            activity_intervals(&merged_segments, &calibration, &app_rules)
+        };
+        all_input_samples.sort_by_key(|sample| sample.end);
+
+        Ok(AnalyticsReport {
+            total_tracked_ms: duration_to_ms(summary.active_work + summary.idle_time),
+            active_work_ms,
+            idle_time_ms: duration_to_ms(summary.idle_time),
+            deep_work_ms: duration_to_ms(summary.deep_work),
+            communication_ms: duration_to_ms(summary.communication),
+            distraction_ms: duration_to_ms(summary.distraction),
+            uncategorized_ms: duration_to_ms(summary.uncategorized),
+            context_switches: summary.context_switches,
+            median_focus_streak_ms: summary.median_focus_streak_ms,
+            longest_deep_work_streak_ms: duration_to_ms(summary.longest_deep_streak),
+            projects,
+            overall_human_confidence,
+            verdicts,
+            intervals,
+            input_samples: all_input_samples,
+            project_distributions,
+            task_distributions,
+            confidence_timeline,
+            human_confidence_distribution,
+            kinematic_distributions,
+            devices,
+        })
+    }
+
+    pub async fn set_app_rule(
+        &self,
+        user_id: UserId,
+        app_id: &str,
+        label: Option<ActivityLabel>,
+    ) -> Result<(), AnalyticsError> {
+        self.source
+            .set_app_rule(user_id, &app_id.trim().to_ascii_lowercase(), label)
+            .await
+    }
+
+    pub async fn set_tab_correction(
+        &self,
+        user_id: UserId,
+        observation: TabObservation,
+        label: Option<ActivityLabel>,
+    ) -> Result<bool, AnalyticsError> {
+        self.source
+            .set_tab_correction(user_id, observation, label)
+            .await
+    }
+
+    pub fn with_defaults(source: Arc<dyn TelemetrySource>) -> Self {
+        Self::new(
+            source,
+            Arc::new(classifier::RuleBasedClassifier),
+            detectors::default_detectors(),
+        )
+    }
+}
+
+fn activity_intervals(
+    segments: &[ActivitySegment],
+    calibration: &semantic::Calibration,
+    app_rules: &HashMap<String, ActivityLabel>,
+) -> Vec<ActivityInterval> {
+    let mut intervals: Vec<ActivityInterval> = Vec::new();
+    for segment in segments {
+        let context = segment.context.as_ref();
+        let label = ActivityLabel::from(&segment.category);
+        let project = match &segment.category {
+            ActivityCategory::DeepWork { project } => project.clone(),
+            _ => None,
+        };
+        let app = context.map(|context| context.app_id.clone());
+        let app_rule_label = app.as_deref().and_then(|app| app_rule(app_rules, app));
+        let rule_label = app_rule_label.unwrap_or_else(|| {
+            context.map_or(label, |context| {
+                ActivityLabel::from(&classifier::classify_rules(context))
+            })
+        });
+        let embedding_label = context
+            .and_then(|context| {
+                calibration
+                    .personal_prediction(context)
+                    .or_else(|| semantic::classify(&context.embedding_gemma_2))
+            })
+            .as_ref()
+            .map(ActivityLabel::from);
+        let tab_observation = context.and_then(|context| context.tab_observation);
+        let corrected_label = context.and_then(|context| calibration.correction(context));
+        if let Some(previous) = intervals.last_mut()
+            && previous.end == segment.start
+            && previous.app == app
+            && previous.project == project
+            && previous.label == label
+            && previous.is_idle == segment.is_idle
+            && previous.rule_label == rule_label
+            && previous.embedding_label == embedding_label
+            && previous.tab_observation == tab_observation
+            && previous.corrected_label == corrected_label
+        {
+            previous.end = segment.end;
+        } else {
+            intervals.push(ActivityInterval {
+                start: segment.start,
+                end: segment.end,
+                app,
+                project,
+                label,
+                is_idle: segment.is_idle,
+                rule_label,
+                embedding_label,
+                tab_observation,
+                tab_title: context.and_then(|context| {
+                    context
+                        .browser_title
+                        .clone()
+                        .or_else(|| context.window_title.clone())
+                }),
+                tab_domain: context.and_then(|context| context.browser_domain.clone()),
+                corrected_label,
+                app_rule_label,
+            });
+        }
+    }
+    intervals
+}
+
+fn duration_to_ms(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn compute_median(values: &mut [u64]) -> u64 {
+    if values.is_empty() {
+        return 0;
+    }
+    values.sort_unstable();
+    let mid = values.len() / 2;
+    if values.len().is_multiple_of(2) {
+        (values[mid - 1] + values[mid]) / 2
+    } else {
+        values[mid]
+    }
+}
+
+fn aggregate_confidence(verdicts: &[DetectorVerdict]) -> Option<f64> {
+    if verdicts.is_empty() {
+        return None;
+    }
+    let product = verdicts
+        .iter()
+        .map(|v| v.human_confidence.clamp(0.0, 1.0))
+        .product::<f64>()
+        .clamp(0.0, 1.0);
+    Some(product)
+}
+
+fn app_rule(rules: &HashMap<String, ActivityLabel>, app_id: &str) -> Option<ActivityLabel> {
+    if rules.is_empty() {
+        return None;
+    }
+    rules.get(&app_id.trim().to_ascii_lowercase()).copied()
+}
+
+struct SegmentSummary {
+    active_work: Duration,
+    idle_time: Duration,
+    deep_work: Duration,
+    communication: Duration,
+    distraction: Duration,
+    uncategorized: Duration,
+    context_switches: u32,
+    median_focus_streak_ms: u64,
+    longest_deep_streak: Duration,
+    project_totals: HashMap<String, (String, Duration)>,
+}
+
+fn summarize_segments(segments: &[ActivitySegment], start: OffsetDateTime) -> SegmentSummary {
+    let mut active_work = Duration::ZERO;
+    let mut idle_time = Duration::ZERO;
+    let mut deep_work = Duration::ZERO;
+    let mut communication = Duration::ZERO;
+    let mut distraction = Duration::ZERO;
+    let mut uncategorized = Duration::ZERO;
+
+    let mut context_switches: u32 = 0;
+    let mut previously_focused = false;
+    let mut previous_end = start;
+
+    let mut focus_streaks_ms: Vec<u64> = Vec::new();
+    let mut current_streak = Duration::ZERO;
+
+    let mut current_deep_streak = Duration::ZERO;
+    let mut longest_deep_streak = Duration::ZERO;
+
+    // Ключ — нижний регистр имени проекта, значение — (оригинальное отображаемое имя, длительность)
+    let mut project_totals: HashMap<String, (String, Duration)> = HashMap::new();
+
+    for seg in segments {
+        let dur = seg.duration();
+
+        if seg.is_idle || previous_end < seg.start {
+            if !current_streak.is_zero() {
+                focus_streaks_ms.push(duration_to_ms(current_streak));
+                current_streak = Duration::ZERO;
+            }
+            if current_deep_streak > longest_deep_streak {
+                longest_deep_streak = current_deep_streak;
+            }
+            current_deep_streak = Duration::ZERO;
+            previously_focused = false;
+        }
+        previous_end = seg.end;
+        if seg.is_idle {
+            idle_time += dur;
+            continue;
+        }
+
+        active_work += dur;
+
+        match &seg.category {
+            ActivityCategory::DeepWork { project } => {
+                deep_work += dur;
+                current_deep_streak += dur;
+
+                if let Some(proj_name) = project {
+                    let key = proj_name.to_ascii_lowercase();
+                    project_totals
+                        .entry(key)
+                        .and_modify(|(_, total)| *total += dur)
+                        .or_insert_with(|| (proj_name.clone(), dur));
+                }
+            }
+            ActivityCategory::Communication => {
+                communication += dur;
+                if current_deep_streak > longest_deep_streak {
+                    longest_deep_streak = current_deep_streak;
+                }
+                current_deep_streak = Duration::ZERO;
+            }
+            ActivityCategory::Distraction => {
+                distraction += dur;
+                if current_deep_streak > longest_deep_streak {
+                    longest_deep_streak = current_deep_streak;
+                }
+                current_deep_streak = Duration::ZERO;
+            }
+            ActivityCategory::Uncategorized => {
+                uncategorized += dur;
+                if current_deep_streak > longest_deep_streak {
+                    longest_deep_streak = current_deep_streak;
+                }
+                current_deep_streak = Duration::ZERO;
+            }
+        }
+
+        let focused = matches!(
+            seg.category,
+            ActivityCategory::DeepWork { .. } | ActivityCategory::Communication
+        );
+        if focused {
+            current_streak += dur;
+        } else if previously_focused {
+            if seg.category == ActivityCategory::Distraction {
+                context_switches += 1;
+            }
+            focus_streaks_ms.push(duration_to_ms(current_streak));
+            current_streak = Duration::ZERO;
+        }
+        previously_focused = focused;
+    }
+
+    if !current_streak.is_zero() {
+        focus_streaks_ms.push(duration_to_ms(current_streak));
+    }
+    if current_deep_streak > longest_deep_streak {
+        longest_deep_streak = current_deep_streak;
+    }
+
+    let median_focus_streak_ms = compute_median(&mut focus_streaks_ms);
+
+    SegmentSummary {
+        active_work,
+        idle_time,
+        deep_work,
+        communication,
+        distraction,
+        uncategorized,
+        context_switches,
+        median_focus_streak_ms,
+        longest_deep_streak,
+        project_totals,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use timetracker_model::DeviceId;
+    use uuid::Uuid;
+
+    struct StaticSource(Vec<TelemetryEvent>);
+
+    #[async_trait]
+    impl TelemetrySource for StaticSource {
+        async fn fetch_stream(
+            &self,
+            _user_id: UserId,
+            _start: OffsetDateTime,
+            _end: OffsetDateTime,
+        ) -> Result<Vec<TelemetryEvent>, AnalyticsError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    fn ts(sec: i64) -> OffsetDateTime {
+        OffsetDateTime::from_unix_timestamp(sec).unwrap()
+    }
+
+    #[tokio::test]
+    async fn aggregates_projects_and_preserves_deep_work_streak_across_alt_tab() {
+        let dev = DeviceId(Uuid::nil());
+        let events = vec![
+            TelemetryEvent {
+                device_id: dev,
+                occurred_at: ts(0),
+                kind: TelemetryKind::Heartbeat,
+            },
+            TelemetryEvent {
+                device_id: dev,
+                occurred_at: ts(0),
+                kind: TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Arc::default(),
+                    app_id: "jetbrains-rustrover".to_owned(),
+                    title: Some("TimeTracker – mod.rs".to_owned()),
+                },
+            },
+            TelemetryEvent {
+                device_id: dev,
+                occurred_at: ts(30),
+                kind: TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Arc::default(),
+                    app_id: "code".to_owned(),
+                    title: Some("timeline.rs — TimeTracker — Visual Studio Code".to_owned()),
+                },
+            },
+            TelemetryEvent {
+                device_id: dev,
+                occurred_at: ts(60),
+                kind: TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Arc::default(),
+                    app_id: "jetbrains-rustrover".to_owned(),
+                    title: Some("TimeTracker – classifier.rs".to_owned()),
+                },
+            },
+        ];
+
+        let engine = AnalyticsEngine::with_defaults(Arc::new(StaticSource(events)));
+        let report = engine
+            .analyze_user(UserId(Uuid::new_v4()), ts(0), ts(90), ClassifierMode::Rules)
+            .await
+            .unwrap();
+
+        assert_eq!(report.deep_work_ms, 90_000);
+        assert_eq!(report.median_focus_streak_ms, 90_000);
+        assert_eq!(report.longest_deep_work_streak_ms, 90_000);
+        assert_eq!(
+            report.projects,
+            vec![ProjectBreakdown {
+                project: "TimeTracker".to_owned(),
+                duration_ms: 90_000,
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn analytics_excludes_heartbeat_gaps_and_breaks_focus_streaks() {
+        let dev = DeviceId(Uuid::nil());
+        let event = |seconds, kind| TelemetryEvent {
+            device_id: dev,
+            occurred_at: ts(seconds),
+            kind,
+        };
+        let focus = TelemetryKind::WindowFocus {
+            observation: None,
+            embedding_gemma_2: Arc::default(),
+            app_id: "jetbrains-rustrover".into(),
+            title: Some("Example – main.rs".into()),
+        };
+        let source = Arc::new(StaticSource(vec![
+            event(-30, TelemetryKind::Heartbeat),
+            event(-10, focus.clone()),
+            event(200, TelemetryKind::Heartbeat),
+            event(235, TelemetryKind::IdleState { is_idle: true }),
+            event(290, TelemetryKind::Heartbeat),
+        ]));
+        let engine = AnalyticsEngine::with_defaults(source);
+        let user = UserId(Uuid::new_v4());
+        let report = engine
+            .analyze_user(user, ts(0), ts(300), ClassifierMode::Rules)
+            .await
+            .unwrap();
+        assert_eq!(report.active_work_ms, 95_000);
+        assert_eq!(report.deep_work_ms, 95_000);
+        assert_eq!(report.idle_time_ms, 65_000);
+        assert_eq!(report.total_tracked_ms, 160_000);
+        assert_eq!(report.longest_deep_work_streak_ms, 60_000);
+        assert_eq!(report.intervals[0].end, ts(60));
+        assert_eq!(report.intervals[1].start, ts(200));
+        let idle = &report.intervals[2];
+        assert_eq!(idle.start, ts(235));
+        assert!(idle.is_idle);
+        assert_eq!(idle.app.as_deref(), Some("jetbrains-rustrover"));
+        assert_eq!(idle.label, ActivityLabel::DeepWork);
+        assert_eq!(idle.project.as_deref(), Some("Example"));
+
+        let offline = AnalyticsEngine::with_defaults(Arc::new(StaticSource(vec![event(0, focus)])));
+        let report = offline
+            .analyze_user(user, ts(0), ts(300), ClassifierMode::Rules)
+            .await
+            .unwrap();
+        assert_eq!(report.total_tracked_ms, 0);
+        assert!(report.intervals.is_empty());
+    }
+
+    #[tokio::test]
+    async fn counts_only_direct_switches_from_focus_into_distraction() {
+        let dev = DeviceId(Uuid::nil());
+        let mut events = vec![TelemetryEvent {
+            device_id: dev,
+            occurred_at: ts(0),
+            kind: TelemetryKind::Heartbeat,
+        }];
+        for (seconds, app) in [
+            (0, "ChatGPT"),
+            (20, "org.telegram.desktop"),
+            (30, "Spotify"),
+            (31, "vlc"),
+            (40, "code"),
+            (55, "unknown"),
+            (60, "Spotify"),
+        ] {
+            events.push(TelemetryEvent {
+                device_id: dev,
+                occurred_at: ts(seconds),
+                kind: TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Arc::default(),
+                    app_id: app.into(),
+                    title: Some("A title mentioning Zoom".into()),
+                },
+            });
+        }
+        let engine = AnalyticsEngine::with_defaults(Arc::new(StaticSource(events)));
+        for mode in [ClassifierMode::Rules, ClassifierMode::Embeddings] {
+            let report = engine
+                .analyze_user(UserId(Uuid::nil()), ts(0), ts(65), mode)
+                .await
+                .unwrap();
+            assert_eq!(report.context_switches, 1);
+            assert_eq!(report.median_focus_streak_ms, 22_500);
+            assert_eq!(report.deep_work_ms, 35_000);
+            assert_eq!(report.uncategorized_ms, 5_000);
+        }
+    }
+
+    #[tokio::test]
+    async fn ignores_title_updates_within_same_app_for_context_switches() {
+        let dev = DeviceId(Uuid::nil());
+        let events = vec![
+            TelemetryEvent {
+                device_id: dev,
+                occurred_at: ts(0),
+                kind: TelemetryKind::Heartbeat,
+            },
+            TelemetryEvent {
+                device_id: dev,
+                occurred_at: ts(0),
+                kind: TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Arc::default(),
+                    app_id: "org.telegram.desktop".to_owned(),
+                    title: Some("Chat – (100)".to_owned()),
+                },
+            },
+            TelemetryEvent {
+                device_id: dev,
+                occurred_at: ts(10),
+                kind: TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Arc::default(),
+                    app_id: "org.telegram.desktop".to_owned(),
+                    title: Some("(1) Chat – (101)".to_owned()),
+                },
+            },
+            TelemetryEvent {
+                device_id: dev,
+                occurred_at: ts(30),
+                kind: TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Arc::default(),
+                    app_id: "jetbrains-rustrover".to_owned(),
+                    title: Some("TimeTracker – mod.rs".to_owned()),
+                },
+            },
+        ];
+
+        let engine = AnalyticsEngine::with_defaults(Arc::new(StaticSource(events)));
+        let report = engine
+            .analyze_user(UserId(Uuid::new_v4()), ts(0), ts(60), ClassifierMode::Rules)
+            .await
+            .unwrap();
+
+        assert_eq!(report.context_switches, 0);
+        assert_eq!(report.median_focus_streak_ms, 60_000);
+        assert_eq!(
+            report.intervals,
+            vec![
+                ActivityInterval {
+                    start: ts(0),
+                    end: ts(30),
+                    app: Some("org.telegram.desktop".into()),
+                    project: None,
+                    label: ActivityLabel::Communication,
+                    is_idle: false,
+                    rule_label: ActivityLabel::Communication,
+                    embedding_label: None,
+                    tab_observation: None,
+                    tab_title: Some("Chat – (100)".into()),
+                    tab_domain: None,
+                    corrected_label: None,
+                    app_rule_label: None,
+                },
+                ActivityInterval {
+                    start: ts(30),
+                    end: ts(60),
+                    app: Some("jetbrains-rustrover".into()),
+                    project: Some("TimeTracker".into()),
+                    label: ActivityLabel::DeepWork,
+                    is_idle: false,
+                    rule_label: ActivityLabel::DeepWork,
+                    embedding_label: None,
+                    tab_observation: None,
+                    tab_title: Some("TimeTracker – mod.rs".into()),
+                    tab_domain: None,
+                    corrected_label: None,
+                    app_rule_label: None,
+                },
+            ]
+        );
+    }
+    #[test]
+    fn aggregate_confidence_is_none_when_empty_and_zero_when_any_detector_fails() {
+        assert_eq!(aggregate_confidence(&[]), None);
+
+        let mixed = vec![
+            DetectorVerdict {
+                detector: "cadence".to_owned(),
+                human_confidence: 1.0,
+                flags: Vec::new(),
+            },
+            DetectorVerdict {
+                detector: "kinematics".to_owned(),
+                human_confidence: 0.0,
+                flags: Vec::new(),
+            },
+        ];
+        assert_eq!(aggregate_confidence(&mixed), Some(0.0));
+    }
+
+    #[tokio::test]
+    async fn excludes_filtered_devices_from_analytics() {
+        let dev_keep = DeviceId(Uuid::new_v4());
+        let dev_drop = DeviceId(Uuid::new_v4());
+        let events = vec![
+            TelemetryEvent {
+                device_id: dev_keep,
+                occurred_at: ts(0),
+                kind: TelemetryKind::Heartbeat,
+            },
+            TelemetryEvent {
+                device_id: dev_keep,
+                occurred_at: ts(0),
+                kind: TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Default::default(),
+                    app_id: "jetbrains-rustrover".to_owned(),
+                    title: Some("TimeTracker – mod.rs".to_owned()),
+                },
+            },
+            TelemetryEvent {
+                device_id: dev_drop,
+                occurred_at: ts(20),
+                kind: TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Default::default(),
+                    app_id: "org.telegram.desktop".to_owned(),
+                    title: Some("Chat".to_owned()),
+                },
+            },
+        ];
+
+        let mut excluded = HashSet::new();
+        excluded.insert(dev_drop);
+
+        let engine = AnalyticsEngine::with_defaults(Arc::new(StaticSource(events)));
+        let report = engine
+            .analyze_user_filtered(
+                UserId(Uuid::new_v4()),
+                ts(0),
+                ts(60),
+                ClassifierMode::Rules,
+                Some(&excluded),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(report.deep_work_ms, 60_000);
+        assert_eq!(report.communication_ms, 0);
+        assert_eq!(report.context_switches, 0);
+    }
+
+    #[tokio::test]
+    async fn isolates_devices_and_unions_overlapping_work_without_double_counting() {
+        let dev_a = DeviceId(Uuid::from_u128(10));
+        let dev_b = DeviceId(Uuid::from_u128(20));
+        let events = vec![
+            // Device A: deep work [0, 60]
+            TelemetryEvent {
+                device_id: dev_a,
+                occurred_at: ts(0),
+                kind: TelemetryKind::Heartbeat,
+            },
+            TelemetryEvent {
+                device_id: dev_a,
+                occurred_at: ts(0),
+                kind: TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Default::default(),
+                    app_id: "jetbrains-rustrover".to_owned(),
+                    title: Some("TimeTracker – mod.rs".to_owned()),
+                },
+            },
+            // Device B: overlapping deep work [20, 90], then stops at 90
+            TelemetryEvent {
+                device_id: dev_b,
+                occurred_at: ts(20),
+                kind: TelemetryKind::Heartbeat,
+            },
+            TelemetryEvent {
+                device_id: dev_b,
+                occurred_at: ts(20),
+                kind: TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Default::default(),
+                    app_id: "code".to_owned(),
+                    title: Some("timeline.rs — TimeTracker".to_owned()),
+                },
+            },
+            TelemetryEvent {
+                device_id: dev_b,
+                occurred_at: ts(90),
+                kind: TelemetryKind::SessionBoundary { active: false },
+            },
+        ];
+
+        let engine = AnalyticsEngine::with_defaults(Arc::new(StaticSource(events)));
+        let report = engine
+            .analyze_user(
+                UserId(Uuid::new_v4()),
+                ts(0),
+                ts(100),
+                ClassifierMode::Rules,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(report.devices.len(), 2);
+        let rep_a = report
+            .devices
+            .iter()
+            .find(|d| d.device_id == dev_a)
+            .expect("device A report");
+        let rep_b = report
+            .devices
+            .iter()
+            .find(|d| d.device_id == dev_b)
+            .expect("device B report");
+
+        // Device A's timeline is not cut off by Device B stopping at 90s.
+        assert_eq!(rep_a.deep_work_ms, 90_000);
+        assert_eq!(rep_a.longest_deep_work_streak_ms, 90_000);
+        // Device B is only active [20, 90].
+        assert_eq!(rep_b.deep_work_ms, 70_000);
+        // Union [0, 90] => 90s, not 160s.
+        assert_eq!(report.active_work_ms, 90_000);
+        assert_eq!(report.deep_work_ms, 90_000);
+    }
+
+    #[tokio::test]
+    async fn isolates_authenticity_detectors_per_device_and_surfaces_worst_case() {
+        let human_dev = DeviceId(Uuid::from_u128(100));
+        let bot_dev = DeviceId(Uuid::from_u128(200));
+        let mut events = vec![
+            TelemetryEvent {
+                device_id: human_dev,
+                occurred_at: ts(0),
+                kind: TelemetryKind::Heartbeat,
+            },
+            TelemetryEvent {
+                device_id: human_dev,
+                occurred_at: ts(0),
+                kind: TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Default::default(),
+                    app_id: "code".to_owned(),
+                    title: Some("TimeTracker — main.rs".to_owned()),
+                },
+            },
+            TelemetryEvent {
+                device_id: bot_dev,
+                occurred_at: ts(0),
+                kind: TelemetryKind::Heartbeat,
+            },
+            TelemetryEvent {
+                device_id: bot_dev,
+                occurred_at: ts(0),
+                kind: TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Default::default(),
+                    app_id: "code".to_owned(),
+                    title: Some("TimeTracker — main.rs".to_owned()),
+                },
+            },
+        ];
+
+        // Keep heartbeats alive over [0, 420]
+        for t in (60..=420).step_by(60) {
+            events.push(TelemetryEvent {
+                device_id: human_dev,
+                occurred_at: ts(t),
+                kind: TelemetryKind::Heartbeat,
+            });
+            events.push(TelemetryEvent {
+                device_id: bot_dev,
+                occurred_at: ts(t),
+                kind: TelemetryKind::Heartbeat,
+            });
+        }
+
+        // Human device: natural keyboard/click/mouse activity every 10s
+        for (idx, t) in (10..=300).step_by(10).enumerate() {
+            events.push(TelemetryEvent {
+                device_id: human_dev,
+                occurred_at: ts(t),
+                kind: TelemetryKind::InputSummary(InputBucket {
+                    occurred_at: ts(t),
+                    duration: Duration::from_secs(10),
+                    keypress_count: 15 + ((idx * 7) % 25) as u64,
+                    mouse_click_count: (idx % 3) as u64,
+                    mouse_move_count: 40 + ((idx * 13) % 80) as u64,
+                    kinematics: None,
+                }),
+            });
+        }
+
+        // Bot device: strictly periodic mouse-only jiggler pulses every 60s
+        for t in (60..=360).step_by(60) {
+            events.push(TelemetryEvent {
+                device_id: bot_dev,
+                occurred_at: ts(t),
+                kind: TelemetryKind::InputSummary(InputBucket {
+                    occurred_at: ts(t),
+                    duration: Duration::from_secs(10),
+                    keypress_count: 0,
+                    mouse_click_count: 0,
+                    mouse_move_count: 5,
+                    kinematics: None,
+                }),
+            });
+        }
+
+        let engine = AnalyticsEngine::with_defaults(Arc::new(StaticSource(events)));
+        let report = engine
+            .analyze_user(
+                UserId(Uuid::new_v4()),
+                ts(0),
+                ts(420),
+                ClassifierMode::Rules,
+            )
+            .await
+            .unwrap();
+
+        let human_report = report
+            .devices
+            .iter()
+            .find(|d| d.device_id == human_dev)
+            .expect("human device");
+        let bot_report = report
+            .devices
+            .iter()
+            .find(|d| d.device_id == bot_dev)
+            .expect("bot device");
+
+        assert_eq!(human_report.overall_human_confidence, Some(1.0));
+        let bot_conf = bot_report.overall_human_confidence.expect("bot confidence");
+        assert!(
+            bot_conf < 0.5,
+            "expected bot confidence < 0.5, got {bot_conf}"
+        );
+        assert_eq!(report.overall_human_confidence, Some(bot_conf));
+        assert!(!report.verdicts.is_empty());
+    }
+}
