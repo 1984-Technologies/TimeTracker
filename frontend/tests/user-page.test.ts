@@ -37,6 +37,7 @@ test("the user page defaults to the last work day at the configured boundary", a
     assert.equal(bars.length, 28);
     assert.equal(bars.filter((bar) => bar[1] === "true").length, 1);
     assert.equal(bars.at(-1)?.[1], "true");
+    assert.equal([...html.matchAll(/height:0%;min-height:0/g)].length, 28);
     assert.ok(client.getQueryCache().find({
       queryKey: ["analytics", "test-user", iso(day.start), iso(day.end), "embeddings", []],
       exact: true,

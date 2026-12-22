@@ -701,6 +701,7 @@ mod tests {
         for (query, status) in [
             ("boundaries=0,50000,100000", StatusCode::OK),
             ("boundaries=0,0", StatusCode::BAD_REQUEST),
+            ("boundaries=0,31708800001", StatusCode::BAD_REQUEST),
             ("boundaries=garbage,100", StatusCode::BAD_REQUEST),
             (
                 "boundaries=0,100&exclude_device_ids=invalid",

@@ -104,7 +104,13 @@ impl AnalyticsEngine {
             ));
         }
         let start = boundaries[0];
-        let end = boundaries[boundaries.len() - 1].min(OffsetDateTime::now_utc());
+        let requested_end = boundaries[boundaries.len() - 1];
+        if requested_end - start > time::Duration::days(366) {
+            return Err(AnalyticsError::InvalidRange(
+                "daily work range must not exceed 366 days".into(),
+            ));
+        }
+        let end = requested_end.min(OffsetDateTime::now_utc());
         let mut totals = vec![0; boundaries.len() - 1];
         if start >= end {
             return Ok(totals);
@@ -115,7 +121,10 @@ impl AnalyticsEngine {
                 ActivityCategory::Uncategorized
             }
         }
-        let events = self.source.fetch_stream(user_id, start, end).await?;
+        let events = self
+            .source
+            .fetch_work_stream(user_id, start, end, excluded_devices)
+            .await?;
         let mut by_device: BTreeMap<uuid::Uuid, Vec<TelemetryEvent>> = BTreeMap::new();
         for event in events {
             if !excluded_devices.is_some_and(|ids| ids.contains(&event.device_id)) {

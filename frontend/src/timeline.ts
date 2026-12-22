@@ -124,7 +124,7 @@ export function deviceCoverage(actions: UserAction[], range: Span) {
   return spans;
 }
 
-export function trimTimelineRange(range: Span, spans: Span[]): Span {
+export function trimTimelineRange(range: Span, spans: Span[]): Span | null {
   let from = range.to;
   let to = range.from;
   for (const span of spans) {
@@ -132,7 +132,7 @@ export function trimTimelineRange(range: Span, spans: Span[]): Span {
     from = Math.min(from, Math.max(range.from, span.from));
     to = Math.max(to, Math.min(range.to, span.to));
   }
-  return from < to ? { from, to } : range;
+  return from < to && (from > range.from || to < range.to) ? { from, to } : null;
 }
 
 export const inputFields = ["keys", "clicks", "moves"] as const;

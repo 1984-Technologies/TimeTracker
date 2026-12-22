@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS events (
     PRIMARY KEY (device_id, id)
 );
 CREATE INDEX IF NOT EXISTS events_user_time ON events(user_id, occurred_at, id);
+CREATE INDEX IF NOT EXISTS events_user_device_time ON events(user_id, device_id, occurred_at, id);
 
 CREATE TABLE IF NOT EXISTS tab_corrections (
     user_id UUID NOT NULL REFERENCES users(id),

@@ -69,7 +69,7 @@ export function ActivityTimeline({ intervals, inputSamples = emptySamples, actio
       ...samples.ordered,
       ...coverage.filter((item) => item.available),
     ]);
-    return trimmed.from < trimmed.to ? { from: trimmed.from, duration: trimmed.to - trimmed.from } : null;
+    return trimmed ? { from: trimmed.from, duration: trimmed.to - trimmed.from } : null;
   });
   const span = Math.max(1, end - start);
   const duration = Math.min(viewport?.duration ?? span, span);

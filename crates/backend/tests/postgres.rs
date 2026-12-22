@@ -468,6 +468,82 @@ async fn postgres_analytics_reconstructs_timeline_and_reads_input_summaries() {
         (10_000, 45, 2, 18)
     );
 
+    let boundaries = [
+        base,
+        base + time::Duration::seconds(60),
+        base + time::Duration::seconds(120),
+    ];
+    assert_eq!(
+        dashboard.daily_work(user, &boundaries, None).await.unwrap(),
+        vec![60_000, 20_000]
+    );
+    assert_eq!(
+        dashboard
+            .daily_work(
+                user,
+                &boundaries,
+                Some(&std::collections::HashSet::from([device]))
+            )
+            .await
+            .unwrap(),
+        vec![0, 0]
+    );
+
+    let later_events = [
+        (
+            125,
+            EventKind::Observation(ObservationKind::MouseKeyboardActivitySummary {
+                keypress_count: 0,
+                mouse_click_count: 0,
+                mouse_move_count: 0,
+                window_duration_ms: 5_000,
+                kinematics: None,
+            }),
+        ),
+        (
+            130,
+            EventKind::Observation(ObservationKind::MouseKeyboardActivitySummary {
+                keypress_count: 1,
+                mouse_click_count: 0,
+                mouse_move_count: 0,
+                window_duration_ms: 5_000,
+                kinematics: None,
+            }),
+        ),
+        (
+            140,
+            EventKind::Observation(ObservationKind::SystemSleepChanged { sleeping: true }),
+        ),
+        (145, EventKind::Heartbeat),
+        (
+            145,
+            EventKind::Observation(ObservationKind::BrowserWindowFocusChanged {
+                source_id: "browser".into(),
+                window_id: Some(1),
+                focused: true,
+            }),
+        ),
+        (155, EventKind::CollectorStopped),
+    ]
+    .map(|(seconds, kind)| Event {
+        id: EventId(Uuid::new_v4()),
+        device_id: device,
+        occurred_at: base + time::Duration::seconds(seconds),
+        kind,
+    });
+    events_repo.insert_batch(user, &later_events).await.unwrap();
+    let end = base + time::Duration::seconds(180);
+    let report = dashboard
+        .user_analytics(user, TimeRange { start: base, end }, ClassifierMode::Rules)
+        .await
+        .unwrap();
+    let totals = dashboard
+        .daily_work(user, &[base, boundaries[1], boundaries[2], end], None)
+        .await
+        .unwrap();
+    assert_eq!(totals, vec![60_000, 20_000, 20_000]);
+    assert_eq!(totals.iter().sum::<u64>(), report.active_work_ms);
+
     sqlx::query("DELETE FROM events WHERE user_id = $1")
         .bind(user.0)
         .execute(&pool)

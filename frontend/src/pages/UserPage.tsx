@@ -15,7 +15,7 @@ import { ErrorState, LoadingState } from "../components/Feedback";
 import { SensorStatusGrid } from "../components/SensorStatusGrid";
 import { toDateTimeLocal } from "../lib";
 import type { ClassifierMode } from "../types";
-import { DEFAULT_DAY_BOUNDARY, recentWorkDays, type WorkDay } from "../workDays";
+import { DEFAULT_DAY_BOUNDARY, recentWorkDays, workDayOnDate, type WorkDay } from "../workDays";
 
 const AppActivityChart = lazy(() =>
   import("../components/AppActivityChart").then((module) => ({
@@ -216,8 +216,8 @@ export function UserPage() {
           if (dayFocus?.start === currentDay.start) {
             const days = recentWorkDays(new Date(), value);
             focusDay(days[days.length - 1]);
-          } else {
-            setDayFocus(null);
+          } else if (dayFocus) {
+            focusDay(workDayOnDate(new Date(dayFocus.start), value));
           }
           setSearchParams((previous) => {
             const next = new URLSearchParams(previous);

@@ -10,6 +10,7 @@ sha2 = "0.10"
 subtle = "2"
 url = "2"
 async-trait.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 axum.workspace = true
 serde.workspace = true
 serde_json.workspace = true
