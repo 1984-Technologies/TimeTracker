@@ -10,6 +10,7 @@ Then run `cargo check --workspace --all-targets` and `cargo test --workspace`.
 
 The client reads the gRPC server address from `GRPC_SERVER_ADDR` (default: `localhost:50051`).
 
+
 ## Roadmap
 ![roadmap of the project](assets/TimeTracker-Roadmap.jpg)
 
@@ -20,6 +21,8 @@ The backend service is configured via environment variables:
 | Variable | Description | Example |
 | :--- | :--- | :--- |
 | `DATABASE_URL` | PostgreSQL connection string | `postgres://postgres:postgres@localhost:5432/timetracker` |
+| `JWT_SECRET` | Required unpadded base64url secret containing at least 32 random bytes | Generate as shown below |
+| `DASHBOARD_ORIGIN` | Allowed HTTP(S) dashboard origin | `http://localhost:5173` (default) |
 | `GRPC_BIND_ADDR` | Socket address for gRPC Metrics Server | `0.0.0.0:50051` (or `127.0.0.1:50051`) |
 | `HTTP_BIND_ADDR` | Socket address for HTTP Dashboard API | `0.0.0.0:8080` (or `127.0.0.1:8080`) |
 

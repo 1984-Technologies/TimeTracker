@@ -5,6 +5,7 @@ use tokio::sync::{mpsc, watch};
 use crate::ClientError;
 
 mod activity_window;
+pub mod browser;
 mod mouse_keyboard_activity;
 
 pub use mouse_keyboard_activity::{DEFAULT_ACTIVITY_WINDOW_DURATION, MouseKeyboardActivityAdapter};

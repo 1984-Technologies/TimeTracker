@@ -18,9 +18,6 @@ export function UsersPage() {
             Overview
           </p>
           <h1 className="text-3xl font-semibold tracking-[-0.04em] sm:text-4xl">Team activity</h1>
-          <p className="mt-3 max-w-xl text-sm leading-6 text-slate-500 sm:text-base">
-            Select a user to inspect their activity events for any time range.
-          </p>
         </div>
         <div className="flex w-fit items-center gap-3 rounded-2xl border border-black/5 bg-white px-4 py-3 shadow-sm">
           <span className="grid size-9 place-items-center rounded-xl bg-emerald-50 text-accent">

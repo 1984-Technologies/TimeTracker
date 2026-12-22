@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { BarChart3 } from "lucide-react";
 import { buildAppActivityChart, formatDuration } from "../analytics";
@@ -10,12 +11,19 @@ interface AppActivityChartProps {
 }
 
 export function AppActivityChart({ actions, rangeStart, rangeEnd }: AppActivityChartProps) {
+  const scrollRef = useRef<HTMLDivElement>(null);
   const chart = buildAppActivityChart(actions, rangeStart, rangeEnd);
   const chartWidth = Math.max(760, chart.buckets.length * 12);
   const labelInterval = Math.max(0, Math.ceil(chart.buckets.length / 8) - 1);
 
+  const hasSeries = chart.series.length > 0;
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    if (scroller) scroller.scrollLeft = scroller.scrollWidth;
+  }, [rangeStart, rangeEnd, chartWidth, hasSeries]);
+
   return (
-    <section className="mb-6 overflow-hidden rounded-2xl border border-black/[0.06] bg-white shadow-panel">
+    <section className="mb-6 overflow-hidden border-t border-black/10">
       <div className="flex flex-col gap-4 border-b border-slate-100 px-5 py-5 sm:flex-row sm:items-start sm:justify-between sm:px-6">
         <div className="flex gap-3">
           <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-50 text-accent">
@@ -23,10 +31,7 @@ export function AppActivityChart({ actions, rangeStart, rangeEnd }: AppActivityC
           </span>
           <div>
             <h2 className="font-semibold tracking-tight">Application activity</h2>
-            <p className="mt-1 max-w-2xl text-sm leading-5 text-slate-500">
-              Each bar is a 15-minute window. Its segments show the proportional time spent in each
-              focused application.
-            </p>
+
           </div>
         </div>
         <div className="shrink-0 sm:text-right">
@@ -56,7 +61,7 @@ export function AppActivityChart({ actions, rangeStart, rangeEnd }: AppActivityC
               </div>
             ))}
           </div>
-          <div className="overflow-x-auto px-2 pb-3 pt-2 sm:px-4">
+          <div ref={scrollRef} className="overflow-x-auto px-2 pb-3 pt-2 sm:px-4">
             <div style={{ width: `${chartWidth}px` }} className="h-64" role="img" aria-label="Focused application activity by 15-minute interval">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={chart.buckets} margin={{ top: 18, right: 12, left: 12, bottom: 4 }}>
