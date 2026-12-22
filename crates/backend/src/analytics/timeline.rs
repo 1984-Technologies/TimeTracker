@@ -1,6 +1,11 @@
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+    time::Duration,
+};
 
 use time::{Duration as TimeDuration, OffsetDateTime};
+use timetracker_model::DeviceId;
 
 use super::{
     model::{
@@ -152,8 +157,9 @@ fn is_browser_app(app_id: &str) -> bool {
     .any(|name| lower.contains(name))
 }
 
-/// Строит непрерывный таймлайн активности на интервале `[range_start, range_end]`.
-/// События с `occurred_at < range_start` используются для прогрева начального состояния.
+/// Строит непрерывный таймлайн активности на интервале `[range_start, range_end]`
+/// для потока телеметрии **одного устройства**.
+/// События с `occurred_at <= range_start` используются для прогрева начального состояния.
 pub fn build_timeline(
     mut events: Vec<TelemetryEvent>,
     range_start: OffsetDateTime,
@@ -237,6 +243,128 @@ pub fn build_timeline(
     );
 
     segments
+}
+
+/// Разбивает поток событий по `device_id` и строит независимый таймлайн
+/// с собственным `heartbeat_coverage` для каждого устройства.
+#[allow(dead_code)]
+pub(super) fn build_device_timelines(
+    events: Vec<TelemetryEvent>,
+    range_start: OffsetDateTime,
+    range_end: OffsetDateTime,
+    classifier: &dyn ActivityClassifier,
+) -> Vec<(DeviceId, Vec<ActivitySegment>)> {
+    let mut by_device: BTreeMap<uuid::Uuid, Vec<TelemetryEvent>> = BTreeMap::new();
+    for event in events {
+        by_device.entry(event.device_id.0).or_default().push(event);
+    }
+
+    by_device
+        .into_iter()
+        .map(|(device_uuid, dev_events)| {
+            let coverage = heartbeat_coverage(&dev_events, range_start, range_end);
+            let segments = clip_to_heartbeat_coverage(
+                build_timeline(dev_events, range_start, range_end, classifier),
+                &coverage,
+            );
+            (DeviceId(device_uuid), segments)
+        })
+        .collect()
+}
+
+fn category_rank(category: &ActivityCategory) -> u8 {
+    match category {
+        ActivityCategory::DeepWork { project: Some(_) } => 5,
+        ActivityCategory::DeepWork { project: None } => 4,
+        ActivityCategory::Communication => 3,
+        ActivityCategory::Uncategorized => 2,
+        ActivityCategory::Distraction => 1,
+    }
+}
+
+fn has_overlapping_bucket(
+    segment: &ActivitySegment,
+    t0: OffsetDateTime,
+    t1: OffsetDateTime,
+) -> bool {
+    segment
+        .buckets
+        .iter()
+        .any(|bucket| bucket.occurred_at > t0 && bucket.occurred_at <= t1)
+}
+
+/// Объединяет независимые per-device таймлайны в единый пользовательский таймлайн
+/// (interval union без двойного учёта времени). При перекрытии приоритет отдаётся
+/// активному состоянию и более значимой категории работы.
+pub(super) fn merge_device_timelines(
+    device_timelines: &[&[ActivitySegment]],
+) -> Vec<ActivitySegment> {
+    if device_timelines.is_empty() {
+        return Vec::new();
+    }
+    if device_timelines.len() == 1 {
+        return device_timelines[0].to_vec();
+    }
+
+    let mut boundaries: Vec<OffsetDateTime> = device_timelines
+        .iter()
+        .flat_map(|segments| segments.iter().flat_map(|seg| [seg.start, seg.end]))
+        .collect();
+    boundaries.sort_unstable();
+    boundaries.dedup();
+
+    let mut merged: Vec<ActivitySegment> = Vec::new();
+
+    for window in boundaries.windows(2) {
+        let t0 = window[0];
+        let t1 = window[1];
+        if t0 >= t1 {
+            continue;
+        }
+
+        let mut winner: Option<&ActivitySegment> = None;
+        let mut winner_key: Option<(bool, u8, bool)> = None;
+
+        for timeline in device_timelines {
+            for seg in *timeline {
+                if seg.start <= t0 && seg.end >= t1 {
+                    let key = (
+                        !seg.is_idle,
+                        category_rank(&seg.category),
+                        has_overlapping_bucket(seg, t0, t1),
+                    );
+                    if winner_key.is_none_or(|best| key > best) {
+                        winner = Some(seg);
+                        winner_key = Some(key);
+                    }
+                }
+            }
+        }
+
+        let Some(winner) = winner else {
+            continue;
+        };
+
+        if let Some(last) = merged.last_mut()
+            && last.end == t0
+            && last.is_idle == winner.is_idle
+            && last.context == winner.context
+            && last.category == winner.category
+        {
+            last.end = t1;
+        } else {
+            merged.push(ActivitySegment {
+                start: t0,
+                end: t1,
+                is_idle: winner.is_idle,
+                context: winner.context.clone(),
+                category: winner.category.clone(),
+                buckets: Vec::new(),
+            });
+        }
+    }
+
+    merged
 }
 
 pub(crate) const HEARTBEAT_TIMEOUT: TimeDuration = TimeDuration::seconds(90);
@@ -581,5 +709,125 @@ mod tests {
         assert_eq!(segments[2].end, ts(150));
         assert_eq!(segments[2].buckets.len(), 1);
         assert_eq!(segments[2].buckets[0].keypress_count, 15);
+    }
+
+    #[test]
+    fn device_timelines_isolate_state_and_heartbeats() {
+        let dev_a = DeviceId(uuid::Uuid::from_u128(1));
+        let dev_b = DeviceId(uuid::Uuid::from_u128(2));
+        let ev_dev = |device_id, sec, kind| TelemetryEvent {
+            device_id,
+            occurred_at: ts(sec),
+            kind,
+        };
+
+        let events = vec![
+            ev_dev(dev_a, 0, TelemetryKind::Heartbeat),
+            ev_dev(
+                dev_a,
+                0,
+                TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Default::default(),
+                    app_id: "jetbrains-rustrover".to_owned(),
+                    title: Some("TimeTracker – main.rs".to_owned()),
+                },
+            ),
+            // Device B gets heartbeat and immediately goes idle/stops — must not affect Device A.
+            ev_dev(dev_b, 10, TelemetryKind::Heartbeat),
+            ev_dev(dev_b, 10, TelemetryKind::IdleState { is_idle: true }),
+            ev_dev(dev_b, 20, TelemetryKind::SessionBoundary { active: false }),
+        ];
+
+        let timelines = build_device_timelines(events, ts(0), ts(60), &StubClassifier);
+        assert_eq!(timelines.len(), 2);
+
+        let segs_a = &timelines
+            .iter()
+            .find(|(id, _)| *id == dev_a)
+            .expect("device A timeline")
+            .1;
+        assert_eq!(segs_a.len(), 1);
+        assert!(!segs_a[0].is_idle);
+        assert_eq!(segs_a[0].start, ts(0));
+        assert_eq!(segs_a[0].end, ts(60));
+
+        let segs_b = &timelines
+            .iter()
+            .find(|(id, _)| *id == dev_b)
+            .expect("device B timeline")
+            .1;
+        assert_eq!(segs_b.len(), 1);
+        assert!(segs_b[0].is_idle);
+        assert_eq!(segs_b[0].start, ts(10));
+        assert_eq!(segs_b[0].end, ts(20));
+    }
+
+    #[test]
+    fn merge_device_timelines_unions_overlap_and_prefers_deep_work() {
+        let deep_work = ActivitySegment {
+            start: ts(0),
+            end: ts(60),
+            is_idle: false,
+            context: Some(WorkContext {
+                app_id: "code".to_owned(),
+                window_title: Some("TimeTracker — lib.rs".to_owned()),
+                browser_domain: None,
+                browser_title: None,
+                browser_window_id: None,
+                browser_tab_id: None,
+                tab_observation: None,
+                embedding_gemma_2: Default::default(),
+            }),
+            category: ActivityCategory::DeepWork {
+                project: Some("TimeTracker".to_owned()),
+            },
+            buckets: Vec::new(),
+        };
+        let distraction = ActivitySegment {
+            start: ts(20),
+            end: ts(90),
+            is_idle: false,
+            context: Some(WorkContext {
+                app_id: "spotify".to_owned(),
+                window_title: None,
+                browser_domain: None,
+                browser_title: None,
+                browser_window_id: None,
+                browser_tab_id: None,
+                tab_observation: None,
+                embedding_gemma_2: Default::default(),
+            }),
+            category: ActivityCategory::Distraction,
+            buckets: Vec::new(),
+        };
+        let idle = ActivitySegment {
+            start: ts(0),
+            end: ts(30),
+            is_idle: true,
+            context: None,
+            category: ActivityCategory::Uncategorized,
+            buckets: Vec::new(),
+        };
+
+        let a = [deep_work];
+        let b = [idle, distraction];
+        let merged = merge_device_timelines(&[&a, &b]);
+
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].start, ts(0));
+        assert_eq!(merged[0].end, ts(60));
+        assert!(!merged[0].is_idle);
+        assert_eq!(
+            merged[0].category,
+            ActivityCategory::DeepWork {
+                project: Some("TimeTracker".to_owned())
+            }
+        );
+
+        assert_eq!(merged[1].start, ts(60));
+        assert_eq!(merged[1].end, ts(90));
+        assert!(!merged[1].is_idle);
+        assert_eq!(merged[1].category, ActivityCategory::Distraction);
     }
 }

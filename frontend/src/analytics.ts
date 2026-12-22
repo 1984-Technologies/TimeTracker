@@ -117,30 +117,6 @@ export interface AppActivityChartData {
   totalActiveMilliseconds: number;
 }
 
-function addActiveInterval(
-  bucketDurations: Map<number, Map<string, number>>,
-  appTotals: Map<string, number>,
-  appId: string,
-  start: number,
-  end: number,
-): void {
-  let cursor = start;
-
-  while (cursor < end) {
-    const bucketStart = Math.floor(cursor / BUCKET_MS) * BUCKET_MS;
-    const segmentEnd = Math.min(end, bucketStart + BUCKET_MS);
-    const duration = segmentEnd - cursor;
-    const durations = bucketDurations.get(bucketStart);
-
-    if (durations) {
-      durations.set(appId, (durations.get(appId) ?? 0) + duration);
-      appTotals.set(appId, (appTotals.get(appId) ?? 0) + duration);
-    }
-
-    cursor = segmentEnd;
-  }
-}
-
 function bucketLabels(timestamp: number, rangeMilliseconds: number) {
   const start = new Date(timestamp);
   const end = new Date(timestamp + BUCKET_MS);
@@ -185,42 +161,93 @@ export function buildAppActivityChart(
   }
 
   const appTotals = new Map<string, number>();
-  const orderedActions = [...actions]
-    .filter((action) => {
-      const timestamp = Date.parse(action.occurred_at);
-      return timestamp >= start && timestamp <= end;
-    })
-    .sort((left, right) => Date.parse(left.occurred_at) - Date.parse(right.occurred_at));
+  const actionsByDevice = new Map<string, UserAction[]>();
+  for (const action of actions) {
+    const timestamp = Date.parse(action.occurred_at);
+    if (timestamp < start || timestamp > end) continue;
+    const list = actionsByDevice.get(action.device_id);
+    if (list) list.push(action);
+    else actionsByDevice.set(action.device_id, [action]);
+  }
 
-  let cursor = start;
-  let activeApp: string | null = null;
-  let idle = false;
-  let collectorRunning = true;
+  interface ActiveAppSpan {
+    start: number;
+    end: number;
+    appId: string;
+  }
 
-  for (const action of orderedActions) {
-    const timestamp = Math.min(end, Math.max(start, Date.parse(action.occurred_at)));
-    if (activeApp && !idle && collectorRunning && timestamp > cursor) {
-      addActiveInterval(bucketDurations, appTotals, activeApp, cursor, timestamp);
+  const allSpans: ActiveAppSpan[] = [];
+  for (const deviceActions of actionsByDevice.values()) {
+    deviceActions.sort(
+      (left, right) => Date.parse(left.occurred_at) - Date.parse(right.occurred_at),
+    );
+
+    let cursor = start;
+    let activeApp: string | null = null;
+    let idle = false;
+    let collectorRunning = true;
+
+    for (const action of deviceActions) {
+      const timestamp = Math.min(end, Math.max(start, Date.parse(action.occurred_at)));
+      if (activeApp && !idle && collectorRunning && timestamp > cursor) {
+        allSpans.push({ start: cursor, end: timestamp, appId: activeApp });
+      }
+      cursor = timestamp;
+
+      if (action.kind === "CollectorStarted") {
+        collectorRunning = true;
+      } else if (action.kind === "CollectorStopped") {
+        collectorRunning = false;
+        activeApp = null;
+      } else if (typeof action.kind !== "string" && "IdleChanged" in action.kind) {
+        idle = action.kind.IdleChanged.idle;
+      } else if (
+        typeof action.kind !== "string" &&
+        "FocusedApplicationChanged" in action.kind
+      ) {
+        activeApp = action.kind.FocusedApplicationChanged.app_id;
+      }
     }
-    cursor = timestamp;
 
-    if (action.kind === "CollectorStarted") {
-      collectorRunning = true;
-    } else if (action.kind === "CollectorStopped") {
-      collectorRunning = false;
-      activeApp = null;
-    } else if (typeof action.kind !== "string" && "IdleChanged" in action.kind) {
-      idle = action.kind.IdleChanged.idle;
-    } else if (
-      typeof action.kind !== "string" &&
-      "FocusedApplicationChanged" in action.kind
-    ) {
-      activeApp = action.kind.FocusedApplicationChanged.app_id;
+    if (activeApp && !idle && collectorRunning && cursor < end) {
+      allSpans.push({ start: cursor, end, appId: activeApp });
     }
   }
 
-  if (activeApp && !idle && collectorRunning && cursor < end) {
-    addActiveInterval(bucketDurations, appTotals, activeApp, cursor, end);
+  // Sweep-line union across devices so overlapping active time is not double-counted.
+  const boundaries = [...new Set(allSpans.flatMap((span) => [span.start, span.end]))].sort(
+    (left, right) => left - right,
+  );
+  for (let i = 0; i < boundaries.length - 1; i++) {
+    const sliceStart = boundaries[i];
+    const sliceEnd = boundaries[i + 1];
+    if (sliceStart >= sliceEnd) continue;
+
+    const activeApps = new Set<string>();
+    for (const span of allSpans) {
+      if (span.start <= sliceStart && span.end >= sliceEnd) {
+        activeApps.add(span.appId);
+      }
+    }
+    if (activeApps.size === 0) continue;
+
+    const share = (sliceEnd - sliceStart) / activeApps.size;
+    for (const appId of activeApps) {
+      const sliceDurationStart = sliceStart;
+      let cursor = sliceDurationStart;
+      while (cursor < sliceEnd) {
+        const bucketStart = Math.floor(cursor / BUCKET_MS) * BUCKET_MS;
+        const segmentEnd = Math.min(sliceEnd, bucketStart + BUCKET_MS);
+        const fraction = (segmentEnd - cursor) / (sliceEnd - sliceStart);
+        const duration = share * fraction;
+        const durations = bucketDurations.get(bucketStart);
+        if (durations) {
+          durations.set(appId, (durations.get(appId) ?? 0) + duration);
+          appTotals.set(appId, (appTotals.get(appId) ?? 0) + duration);
+        }
+        cursor = segmentEnd;
+      }
+    }
   }
 
   const series = [...appTotals.entries()]

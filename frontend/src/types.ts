@@ -164,6 +164,27 @@ export interface KinematicDistributions {
     hover_ms_bins: KinematicDistributionBucket[];
 }
 
+export interface DeviceAnalyticsReport {
+    device_id: string;
+    total_tracked_ms: number;
+    active_work_ms: number;
+    idle_time_ms: number;
+    deep_work_ms: number;
+    communication_ms: number;
+    distraction_ms: number;
+    uncategorized_ms: number;
+    context_switches: number;
+    median_focus_streak_ms: number;
+    longest_deep_work_streak_ms: number;
+    overall_human_confidence: number | null;
+    verdicts: DetectorVerdict[];
+    intervals: ActivityInterval[];
+    input_samples?: InputSample[];
+    confidence_timeline: ConfidenceTimelinePoint[];
+    human_confidence_distribution: HumanConfidenceDistribution | null;
+    kinematic_distributions: KinematicDistributions | null;
+}
+
 export interface AnalyticsReport {
     input_samples?: InputSample[];
     intervals: ActivityInterval[];
@@ -185,4 +206,5 @@ export interface AnalyticsReport {
     human_confidence_distribution: HumanConfidenceDistribution | null;
     kinematic_distributions: KinematicDistributions | null;
     verdicts: DetectorVerdict[];
+    devices?: DeviceAnalyticsReport[];
 }

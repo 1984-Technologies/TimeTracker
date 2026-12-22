@@ -249,22 +249,84 @@ export function UserPage() {
           ) : (
               <>
                 <AnalyticsOverview report={analytics.data} />
-                <ActivityTimeline
-                  key={`${userId}:${appliedRange.start}:${appliedRange.end}:${excludedDeviceIds.join(",")}`}
-                  intervals={analytics.data.intervals ?? []}
-                  inputSamples={analytics.data.input_samples}
-                  actions={sourceActions}
-                  onCorrectTab={async (observation, label) => {
-                    await setTabCorrection(userId, observation, label);
-                    await queryClient.invalidateQueries({ queryKey: ["analytics", userId] });
-                  }}
-                  onSetAppRule={async (appId, label) => {
-                    await setAppRule(userId, appId, label);
-                    await queryClient.invalidateQueries({ queryKey: ["analytics", userId] });
-                  }}
-                  rangeStart={appliedRange.start}
-                  rangeEnd={appliedRange.end}
-                />
+                {(analytics.data.devices?.length ?? 0) >= 2 ? (
+                  <div className="space-y-4 border-t border-black/10 p-4 sm:p-6">
+                    <h2 className="text-sm font-semibold text-ink">Per-device activity timelines</h2>
+                    {analytics.data.devices!.map((device) => {
+                      const pct =
+                        device.overall_human_confidence === null
+                          ? null
+                          : Math.round(Math.max(0, Math.min(1, device.overall_human_confidence)) * 100);
+                      const confColor =
+                        pct === null
+                          ? "text-slate-500"
+                          : pct >= 80
+                            ? "text-emerald-700"
+                            : pct >= 50
+                              ? "text-amber-700"
+                              : "text-red-700";
+                      return (
+                        <div
+                          key={device.device_id}
+                          className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5 text-xs">
+                            <span className="break-all font-mono font-semibold text-ink">
+                              {device.device_id}
+                            </span>
+                            <div className="flex items-center gap-3">
+                              <span className="text-slate-500">
+                                {Math.round(device.active_work_ms / 60_000)}m active
+                              </span>
+                              <span className={`font-medium ${confColor}`}>
+                                {pct === null ? "Insufficient data" : `${pct}% human confidence`}
+                              </span>
+                            </div>
+                          </div>
+                          <ActivityTimeline
+                            key={`${userId}:${device.device_id}:${appliedRange.start}:${appliedRange.end}`}
+                            intervals={device.intervals ?? []}
+                            inputSamples={device.input_samples}
+                            actions={sourceActions.filter((action) => action.device_id === device.device_id)}
+                            onCorrectTab={async (observation, label) => {
+                              await setTabCorrection(userId, observation, label);
+                              await queryClient.invalidateQueries({ queryKey: ["analytics", userId] });
+                            }}
+                            onSetAppRule={async (appId, label) => {
+                              await setAppRule(userId, appId, label);
+                              await queryClient.invalidateQueries({ queryKey: ["analytics", userId] });
+                            }}
+                            rangeStart={appliedRange.start}
+                            rangeEnd={appliedRange.end}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <ActivityTimeline
+                    key={`${userId}:${appliedRange.start}:${appliedRange.end}:${excludedDeviceIds.join(",")}`}
+                    intervals={analytics.data.devices?.[0]?.intervals ?? analytics.data.intervals ?? []}
+                    inputSamples={analytics.data.devices?.[0]?.input_samples ?? analytics.data.input_samples}
+                    actions={
+                      analytics.data.devices?.length === 1
+                        ? sourceActions.filter(
+                            (action) => action.device_id === analytics.data.devices![0].device_id,
+                          )
+                        : sourceActions
+                    }
+                    onCorrectTab={async (observation, label) => {
+                      await setTabCorrection(userId, observation, label);
+                      await queryClient.invalidateQueries({ queryKey: ["analytics", userId] });
+                    }}
+                    onSetAppRule={async (appId, label) => {
+                      await setAppRule(userId, appId, label);
+                      await queryClient.invalidateQueries({ queryKey: ["analytics", userId] });
+                    }}
+                    rangeStart={appliedRange.start}
+                    rangeEnd={appliedRange.end}
+                  />
+                )}
               </>
           )}
           <Suspense

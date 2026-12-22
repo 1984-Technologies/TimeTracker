@@ -320,6 +320,31 @@ pub struct KinematicDistributions {
     pub hover_ms_bins: Vec<KinematicDistributionBucket>,
 }
 
+/// Аналитическая сводка по одному конкретному устройству.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeviceAnalyticsReport {
+    pub device_id: DeviceId,
+    pub total_tracked_ms: u64,
+    pub active_work_ms: u64,
+    pub idle_time_ms: u64,
+    pub deep_work_ms: u64,
+    pub communication_ms: u64,
+    pub distraction_ms: u64,
+    pub uncategorized_ms: u64,
+    pub context_switches: u32,
+    pub median_focus_streak_ms: u64,
+    pub longest_deep_work_streak_ms: u64,
+    pub overall_human_confidence: Option<f64>,
+    pub verdicts: Vec<DetectorVerdict>,
+    #[serde(default)]
+    pub intervals: Vec<ActivityInterval>,
+    #[serde(default)]
+    pub input_samples: Vec<InputSample>,
+    pub confidence_timeline: Vec<ConfidenceTimelinePoint>,
+    pub human_confidence_distribution: Option<HumanConfidenceDistribution>,
+    pub kinematic_distributions: Option<KinematicDistributions>,
+}
+
 /// Итоговый аналитический отчет за запрошенный период.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AnalyticsReport {
@@ -345,6 +370,8 @@ pub struct AnalyticsReport {
     pub confidence_timeline: Vec<ConfidenceTimelinePoint>,
     pub human_confidence_distribution: Option<HumanConfidenceDistribution>,
     pub kinematic_distributions: Option<KinematicDistributions>,
+    #[serde(default)]
+    pub devices: Vec<DeviceAnalyticsReport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

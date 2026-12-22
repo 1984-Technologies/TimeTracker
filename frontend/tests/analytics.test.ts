@@ -123,3 +123,41 @@ test("heartbeats expire and a browser listener alone is not a live sensor", () =
   assert.equal(deriveSensorStatuses([listener, browserHeartbeat], Date.parse("2026-01-01T10:00:05Z"))[0]?.available, true);
   assert.equal(deriveSensorStatuses([listener, browserHeartbeat], Date.parse("2026-01-01T10:01:31Z"))[0]?.available, false);
 });
+
+test("buildAppActivityChart isolates devices and avoids double counting overlapping work", () => {
+  const deviceA = "00000000-0000-4000-8000-000000000001";
+  const deviceB = "00000000-0000-4000-8000-000000000002";
+  const devAction = (dev: string, id: number, occurredAt: string, kind: UserActionKind): UserAction => ({
+    id: `00000000-0000-4000-8000-${id.toString().padStart(12, "0")}`,
+    device_id: dev,
+    occurred_at: occurredAt,
+    kind,
+  });
+
+  const chart = buildAppActivityChart(
+    [
+      devAction(deviceA, 1, "2026-01-01T10:00:00.000Z", {
+        FocusedApplicationChanged: { app_id: "code", title: null },
+      }),
+      devAction(deviceB, 2, "2026-01-01T10:05:00.000Z", {
+        FocusedApplicationChanged: { app_id: "browser", title: null },
+      }),
+      // Device B going idle and stopping must not interrupt Device A.
+      devAction(deviceB, 3, "2026-01-01T10:10:00.000Z", { IdleChanged: { idle: true } }),
+      devAction(deviceB, 4, "2026-01-01T10:12:00.000Z", "CollectorStopped"),
+    ],
+    "2026-01-01T10:00:00.000Z",
+    "2026-01-01T10:15:00.000Z",
+  );
+
+  // Total union duration is exactly 15 minutes (no double counting during [10:05, 10:10]).
+  assert.equal(chart.totalActiveMilliseconds, 15 * 60_000);
+  assert.equal(chart.buckets.length, 1);
+  assert.equal(chart.buckets[0].activeMinutes, 15);
+  const codeSeries = chart.series.find((s) => s.appId === "code");
+  const browserSeries = chart.series.find((s) => s.appId === "browser");
+  assert.ok(codeSeries && browserSeries);
+  // code: 5m solo + 2.5m shared + 5m solo = 12.5m; browser: 2.5m shared.
+  assert.ok(Math.abs(codeSeries.totalMilliseconds - 12.5 * 60_000) < 1);
+  assert.ok(Math.abs(browserSeries.totalMilliseconds - 2.5 * 60_000) < 1);
+});

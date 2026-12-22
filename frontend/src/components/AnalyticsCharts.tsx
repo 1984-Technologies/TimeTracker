@@ -17,11 +17,20 @@ import type {
     AnalyticsReport,
     ConfidenceTimelinePoint,
     DistributionPoint,
+    HumanConfidenceDistribution,
     KinematicDistributionBucket,
+    KinematicDistributions,
 } from "../types";
 
 interface AnalyticsChartsProps {
     report: AnalyticsReport;
+}
+
+interface AuthenticityChartsProps {
+    confidenceTimeline: ConfidenceTimelinePoint[];
+    humanConfidenceDistribution: HumanConfidenceDistribution | null;
+    kinematicDistributions: KinematicDistributions | null;
+    compact?: boolean;
 }
 
 function formatShortTime(iso: string): string {
@@ -200,82 +209,42 @@ function KinematicHistogramCard({
     );
 }
 
-export function AnalyticsCharts({ report }: AnalyticsChartsProps) {
-    const [selectedProjectName, setSelectedProjectName] = useState<string>("");
-    const [selectedTaskName, setSelectedTaskName] = useState<string>("");
-    const [projectThresholdPct, setProjectThresholdPct] = useState<number>(30);
-    const [taskThresholdPct, setTaskThresholdPct] = useState<number>(25);
-
+export function AuthenticityCharts({
+    confidenceTimeline,
+    humanConfidenceDistribution,
+    kinematicDistributions,
+    compact = false,
+}: AuthenticityChartsProps) {
     const timelineData = useMemo(
         () =>
-            report.confidence_timeline.map((pt) => ({
+            confidenceTimeline.map((pt) => ({
                 ...pt,
                 label: formatShortTime(pt.start),
                 pct: Math.round(Math.max(0, Math.min(1, pt.human_probability)) * 100),
             })),
-        [report.confidence_timeline],
+        [confidenceTimeline],
     );
 
     const betaData = useMemo(
         () =>
-            report.human_confidence_distribution?.curve.map((pt) => ({
+            humanConfidenceDistribution?.curve.map((pt) => ({
                 xPct: Math.round(pt.x * 100),
                 densityPct: Math.round(pt.density * 100),
                 tailPct: Math.round(pt.prob_at_least * 100),
             })) ?? [],
-        [report.human_confidence_distribution],
-    );
-
-    const activeProject = useMemo(() => {
-        if (report.project_distributions.length === 0) return null;
-        return (
-            report.project_distributions.find((p) => p.project === selectedProjectName) ??
-            report.project_distributions[0]
-        );
-    }, [report.project_distributions, selectedProjectName]);
-
-    const projectCurveData = useMemo(
-        () =>
-            activeProject?.share_distribution.map((pt) => ({
-                xPct: Math.round(pt.x * 100),
-                densityPct: Math.round(pt.density * 100),
-                tailPct: Math.round(pt.prob_at_least * 100),
-            })) ?? [],
-        [activeProject],
-    );
-
-    const activeTask = useMemo(() => {
-        if (report.task_distributions.length === 0) return null;
-        return (
-            report.task_distributions.find((t) => t.task === selectedTaskName) ??
-            report.task_distributions[0]
-        );
-    }, [report.task_distributions, selectedTaskName]);
-
-    const taskCurveData = useMemo(
-        () =>
-            activeTask?.share_distribution.map((pt) => ({
-                xPct: Math.round(pt.x * 100),
-                densityPct: Math.round(pt.density * 100),
-                tailPct: Math.round(pt.prob_at_least * 100),
-            })) ?? [],
-        [activeTask],
+        [humanConfidenceDistribution],
     );
 
     const hasAnything =
-        timelineData.length > 0 ||
-        betaData.length > 0 ||
-        projectCurveData.length > 0 ||
-        taskCurveData.length > 0 ||
-        report.kinematic_distributions !== null;
+        timelineData.length > 0 || betaData.length > 0 || kinematicDistributions !== null;
 
     if (!hasAnything) {
         return null;
     }
 
     return (
-        <div className="space-y-5 px-5 pt-5 sm:px-6">
-            {(timelineData.length > 0 || report.human_confidence_distribution !== null) && (
+        <div className={compact ? "space-y-4" : "space-y-5 px-5 pt-5 sm:px-6"}>
+            {(timelineData.length > 0 || humanConfidenceDistribution !== null) && (
                 <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                     {timelineData.length > 0 && (
                         <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
@@ -345,7 +314,7 @@ export function AnalyticsCharts({ report }: AnalyticsChartsProps) {
                         </div>
                     )}
 
-                    {report.human_confidence_distribution && (
+                    {humanConfidenceDistribution && (
                         <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div>
@@ -353,21 +322,21 @@ export function AnalyticsCharts({ report }: AnalyticsChartsProps) {
                                         Posterior P(human) distribution
                                     </span>
                                     <p className="mt-0.5 text-xs text-slate-400">
-                                        Beta({report.human_confidence_distribution.alpha.toFixed(1)},{" "}
-                                        {report.human_confidence_distribution.beta.toFixed(1)}) density
+                                        Beta({humanConfidenceDistribution.alpha.toFixed(1)},{" "}
+                                        {humanConfidenceDistribution.beta.toFixed(1)}) density
                                         &amp; tail certainty
                                     </p>
                                 </div>
                                 <div className="flex flex-wrap gap-1.5 text-[11px] font-medium">
                                     <span className="rounded-lg bg-slate-100 px-2 py-1 text-slate-700">
-                                        Mean {formatPct(report.human_confidence_distribution.mean)}
+                                        Mean {formatPct(humanConfidenceDistribution.mean)}
                                     </span>
                                     <span className="rounded-lg bg-slate-100 px-2 py-1 text-slate-700">
-                                        80% CI [{formatPct(report.human_confidence_distribution.p10)}–
-                                        {formatPct(report.human_confidence_distribution.p90)}]
+                                        80% CI [{formatPct(humanConfidenceDistribution.p10)}–
+                                        {formatPct(humanConfidenceDistribution.p90)}]
                                     </span>
                                     <span className="rounded-lg bg-slate-100 px-2 py-1 text-slate-500">
-                                        {report.human_confidence_distribution.sample_buckets} buckets
+                                        {humanConfidenceDistribution.sample_buckets} buckets
                                     </span>
                                 </div>
                             </div>
@@ -413,6 +382,99 @@ export function AnalyticsCharts({ report }: AnalyticsChartsProps) {
                     )}
                 </div>
             )}
+
+            {kinematicDistributions && (
+                <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                                Kinematic distributions
+                            </span>
+                            <p className="mt-0.5 text-xs text-slate-400">
+                                Green = physiological human zone · Amber = synthetic/anomalous zone
+                            </p>
+                        </div>
+                        <span className="rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-600">
+                            {kinematicDistributions.total_samples} trajectory buckets
+                        </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                        <KinematicHistogramCard
+                            title="Velocity asymmetry (t_peak / MT)"
+                            subtitle="Human norm: 0.15–0.46"
+                            bins={kinematicDistributions.asymmetry_bins}
+                        />
+                        <KinematicHistogramCard
+                            title="Fitts' throughput (bps)"
+                            subtitle="Human norm: 1.5–18.0 bps"
+                            bins={kinematicDistributions.throughput_bins}
+                        />
+                        <KinematicHistogramCard
+                            title="Trajectory straightness (L / A)"
+                            subtitle="Human norm: 1.02–1.25"
+                            bins={kinematicDistributions.straightness_bins}
+                        />
+                        <KinematicHistogramCard
+                            title="Pre-click hover pause"
+                            subtitle="Human norm: ≥ 5 ms"
+                            bins={kinematicDistributions.hover_ms_bins}
+                        />
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+}
+
+export function ProjectTaskCharts({ report }: AnalyticsChartsProps) {
+    const [selectedProjectName, setSelectedProjectName] = useState<string>("");
+    const [selectedTaskName, setSelectedTaskName] = useState<string>("");
+    const [projectThresholdPct, setProjectThresholdPct] = useState<number>(30);
+    const [taskThresholdPct, setTaskThresholdPct] = useState<number>(25);
+
+    const activeProject = useMemo(() => {
+        if (report.project_distributions.length === 0) return null;
+        return (
+            report.project_distributions.find((p) => p.project === selectedProjectName) ??
+            report.project_distributions[0]
+        );
+    }, [report.project_distributions, selectedProjectName]);
+
+    const projectCurveData = useMemo(
+        () =>
+            activeProject?.share_distribution.map((pt) => ({
+                xPct: Math.round(pt.x * 100),
+                densityPct: Math.round(pt.density * 100),
+                tailPct: Math.round(pt.prob_at_least * 100),
+            })) ?? [],
+        [activeProject],
+    );
+
+    const activeTask = useMemo(() => {
+        if (report.task_distributions.length === 0) return null;
+        return (
+            report.task_distributions.find((t) => t.task === selectedTaskName) ??
+            report.task_distributions[0]
+        );
+    }, [report.task_distributions, selectedTaskName]);
+
+    const taskCurveData = useMemo(
+        () =>
+            activeTask?.share_distribution.map((pt) => ({
+                xPct: Math.round(pt.x * 100),
+                densityPct: Math.round(pt.density * 100),
+                tailPct: Math.round(pt.prob_at_least * 100),
+            })) ?? [],
+        [activeTask],
+    );
+
+    if (!activeProject && !activeTask) {
+        return null;
+    }
+
+    return (
+        <div className="space-y-5 px-5 pt-5 sm:px-6">
 
             {activeProject && (
                 <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
@@ -641,47 +703,19 @@ export function AnalyticsCharts({ report }: AnalyticsChartsProps) {
                     />
                 </div>
             )}
-
-            {report.kinematic_distributions && (
-                <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
-                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                                Kinematic distributions
-                            </span>
-                            <p className="mt-0.5 text-xs text-slate-400">
-                                Green = physiological human zone · Amber = synthetic/anomalous zone
-                            </p>
-                        </div>
-                        <span className="rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-600">
-                            {report.kinematic_distributions.total_samples} trajectory buckets
-                        </span>
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                        <KinematicHistogramCard
-                            title="Velocity asymmetry (t_peak / MT)"
-                            subtitle="Human norm: 0.15–0.46"
-                            bins={report.kinematic_distributions.asymmetry_bins}
-                        />
-                        <KinematicHistogramCard
-                            title="Fitts' throughput (bps)"
-                            subtitle="Human norm: 1.5–18.0 bps"
-                            bins={report.kinematic_distributions.throughput_bins}
-                        />
-                        <KinematicHistogramCard
-                            title="Trajectory straightness (L / A)"
-                            subtitle="Human norm: 1.02–1.25"
-                            bins={report.kinematic_distributions.straightness_bins}
-                        />
-                        <KinematicHistogramCard
-                            title="Pre-click hover pause"
-                            subtitle="Human norm: ≥ 5 ms"
-                            bins={report.kinematic_distributions.hover_ms_bins}
-                        />
-                    </div>
-                </div>
-            )}
         </div>
+    );
+}
+
+export function AnalyticsCharts({ report }: AnalyticsChartsProps) {
+    return (
+        <>
+            <AuthenticityCharts
+                confidenceTimeline={report.confidence_timeline}
+                humanConfidenceDistribution={report.human_confidence_distribution}
+                kinematicDistributions={report.kinematic_distributions}
+            />
+            <ProjectTaskCharts report={report} />
+        </>
     );
 }
