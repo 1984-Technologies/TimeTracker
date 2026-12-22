@@ -2,13 +2,67 @@
 
 Nothing special. Just another time tracker written in Rust.
 
+## Start the project
+
+Three Compose configurations, with fixed ports: dashboard `5173`, API `8239`,
+gRPC `50051`. Run from the repository root.
+
+### A — Server and dashboard
+
+```sh
+docker compose -f compose.server.yaml up --build
+```
+
+Starts PostgreSQL, the server, and the dashboard. The server prints the dashboard
+link and hostname to enter in the client. For remote clients, prefix the command
+with `SERVER_HOST=192.168.1.20` using your server's IP/hostname.
+
+### B — Client
+
+```sh
+docker compose -f compose.client.yaml run --build --rm client
+```
+
+Enter the server hostname/IP at the prompt; Enter uses `localhost`. Alternatively,
+set `SERVER_HOST` and use `docker compose -f compose.client.yaml up --build`.
+Copy the registration link from the client window into your browser, sign in,
+and approve the device under **Devices**. Collection starts after approval.
+
+### C — Server and client together
+
+```sh
+docker compose -f compose.both.yaml up --build
+```
+
+Starts both, configures the client for the local server, and approves it as
+**Local user** automatically. Dashboard: `http://localhost:5173`.
+
+Login defaults to `admin` / `change-me-local-only`. These configurations use a fixed
+development signing key; set `JWT_SECRET` and `INITIAL_ADMIN_PASSWORD` for other uses.
+Database and client identity are kept in named volumes. Ctrl+C stops the stack;
+`docker compose -f <configuration>.yaml down` removes its containers.
+
+The client containers require a Linux graphical session (KDE/Hyprland for desktop
+sensors). They share the host display, session sockets, and input devices.
+UID/GID default to `1000`; set
+`LOCAL_UID`/`LOCAL_GID` to your user/group IDs if different. Sensor access follows
+your host user's permissions. No host Rust, Node.js, Python, or launch scripts needed.
+
 ## Building
 
 Install Rust and the Protobuf compiler (`protoc`), and make sure both are available in `PATH`.
-The client uses Protobuf 4.34.0-release and requires the matching compiler (protoc 34.0).
+CI uses protoc 34.0. Building the graphical client requires `--features desktop-ui`.
+On Debian/Ubuntu, install the native build dependencies with:
+
+```sh
+sudo apt-get install build-essential pkg-config protobuf-compiler libinput-dev libudev-dev libwebkit2gtk-4.1-dev libxdo-dev
+```
+
 Then run `cargo check --workspace --all-targets` and `cargo test --workspace`.
 
-The client reads the gRPC server address from `GRPC_SERVER_ADDR` (default: `localhost:50051`).
+The client reads its HTTP API from `TIMETRACKER_HTTP_URL` (default: `http://localhost:8239`),
+dashboard from `TIMETRACKER_FRONTEND_URL` (default: `http://localhost:5173`), and gRPC
+server from `GRPC_SERVER_ADDR` (default: `127.0.0.1:50051`). Compose configures these together.
 
 
 ## Roadmap
@@ -35,6 +89,16 @@ HTTP_BIND_ADDR=0.0.0.0:8080
 
 The client reads `GRPC_SERVER_ADDR` for the upload server address (default:
 `127.0.0.1:50051`).
+
+Generate and export the signing secret before starting a backend outside Compose:
+
+```sh
+export JWT_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')"
+```
+
+Admin and device logins return 15-minute bearer tokens. Management and activity reads require
+an admin token; uploads require a device token matching the batch and every event's device ID.
+Use HTTPS in production. Override the development Compose signing key with `JWT_SECRET`.
 
 ## Windows desktop adapters
 

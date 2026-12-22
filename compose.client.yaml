@@ -1,0 +1,42 @@
+# Linux desktop: share the current user's display, session bus and input devices.
+name: timetracker-client
+services:
+  client:
+    build: {context: ., dockerfile: Dockerfile.client}
+    network_mode: host
+    user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
+    stdin_open: true
+    tty: true
+    environment:
+      SERVER_HOST: ${SERVER_HOST:-}
+      DISPLAY: ${DISPLAY:-}
+      WAYLAND_DISPLAY: ${WAYLAND_DISPLAY:-}
+      XDG_RUNTIME_DIR: ${XDG_RUNTIME_DIR:-/run/user/1000}
+      DBUS_SESSION_BUS_ADDRESS: ${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/1000/bus}
+      XDG_CURRENT_DESKTOP: ${XDG_CURRENT_DESKTOP:-}
+      XDG_SESSION_TYPE: ${XDG_SESSION_TYPE:-}
+      HYPRLAND_INSTANCE_SIGNATURE: ${HYPRLAND_INSTANCE_SIGNATURE:-}
+      XAUTHORITY: /tmp/.Xauthority
+      TIMETRACKER_STATE_DIR: /state/client-${LOCAL_UID:-1000}
+      HOME: /state/client-${LOCAL_UID:-1000}
+      TMPDIR: ${XDG_RUNTIME_DIR:-/run/user/1000}
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    volumes:
+      - client_state:/state
+      - ${XDG_RUNTIME_DIR:-/run/user/1000}:${XDG_RUNTIME_DIR:-/run/user/1000}
+      - /tmp/.X11-unix:/tmp/.X11-unix:ro
+      - ${XAUTHORITY:-/dev/null}:/tmp/.Xauthority:ro
+      - /run/udev:/run/udev:ro
+    devices: [/dev/input:/dev/input:r]
+    command:
+      - /bin/bash
+      - -ec
+      - |
+        if [ -z "$$SERVER_HOST" ]; then read -rp 'Server hostname or IP [localhost]: ' SERVER_HOST; fi
+        export TIMETRACKER_HTTP_URL="http://$${SERVER_HOST:-localhost}:8239"
+        export GRPC_SERVER_ADDR="http://$${SERVER_HOST:-localhost}:50051"
+        export TIMETRACKER_FRONTEND_URL="http://$${SERVER_HOST:-localhost}:5173"
+        echo "Dashboard: $$TIMETRACKER_FRONTEND_URL"
+        exec timetracker-client
+volumes:
+  client_state:

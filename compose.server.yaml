@@ -1,0 +1,44 @@
+name: timetracker-server
+services:
+  db:
+    image: postgres:16-alpine
+    environment: {POSTGRES_USER: postgres, POSTGRES_PASSWORD: postgres, POSTGRES_DB: app_db}
+    volumes: [postgres_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U postgres -d app_db]
+      interval: 2s
+      retries: 20
+  backend:
+    build: .
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@db:5432/app_db
+      JWT_SECRET: ${JWT_SECRET:-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA}
+      INITIAL_ADMIN_USERNAME: ${INITIAL_ADMIN_USERNAME:-admin}
+      INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-change-me-local-only}
+      DASHBOARD_ORIGIN: http://${SERVER_HOST:-localhost}:5173
+      SERVER_HOST: ${SERVER_HOST:-localhost}
+      HTTP_BIND_ADDR: 0.0.0.0:8080
+      GRPC_BIND_ADDR: 0.0.0.0:50051
+    ports: ["8239:8080", "50051:50051"]
+    depends_on:
+      db: {condition: service_healthy}
+    command:
+      - /bin/sh
+      - -c
+      - |
+        echo "Dashboard: http://$$SERVER_HOST:5173"
+        echo "Server API: http://$$SERVER_HOST:8239"
+        echo "Client server hostname: $$SERVER_HOST"
+        echo "Login: $$INITIAL_ADMIN_USERNAME / (INITIAL_ADMIN_PASSWORD; default: change-me-local-only)"
+        exec timetracker-backend
+    healthcheck:
+      test: [CMD, curl, -fsS, http://localhost:8080/health]
+      interval: 2s
+      retries: 20
+  dashboard:
+    build: {context: ., dockerfile: frontend/Dockerfile}
+    ports: ["5173:80"]
+    depends_on:
+      backend: {condition: service_healthy}
+volumes:
+  postgres_data:

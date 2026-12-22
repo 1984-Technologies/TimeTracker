@@ -6,3 +6,4 @@ crates/client/generated/
 
 !.github/
 !.github/**
+!.dockerignore
