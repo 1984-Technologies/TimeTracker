@@ -128,12 +128,14 @@ jobs:
             --cacert "$RUNNER_TEMP/caddy-root.crt" https://localhost:22239/ > /dev/null
           curl --fail --silent --show-error --cacert "$RUNNER_TEMP/caddy-root.crt" \
             https://localhost:22239/backend/health
+          # gRPC frame + protobuf device_id field: 38 bytes containing a valid UUID.
+          printf '\000\000\000\000\046\012\044%s' '00000000-0000-0000-0000-000000000001' > "$RUNNER_TEMP/grpc-request"
           curl --fail --silent --show-error --http2 --cacert "$RUNNER_TEMP/caddy-root.crt" \
-            -H 'Content-Type: application/grpc' -H 'TE: trailers' --data-binary '' \
+            -H 'Content-Type: application/grpc' -H 'TE: trailers' --data-binary "@$RUNNER_TEMP/grpc-request" \
             -D "$RUNNER_TEMP/grpc-headers" -o /dev/null \
             https://localhost:22239/timetracker.metrics.ClientMetricsUploader/UploadEvents
           # Missing credentials must reach the backend and return gRPC UNAUTHENTICATED.
-          grep -iEq '^grpc-status: 16[[:space:]]*$' "$RUNNER_TEMP/grpc-headers"
+          grep -iEq '^grpc-status: 16[[:space:]]*$' "$RUNNER_TEMP/grpc-headers" || { cat "$RUNNER_TEMP/grpc-headers"; exit 1; }
       - name: Container logs on failure
         if: failure()
         run: |

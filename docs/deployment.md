@@ -21,8 +21,15 @@ ssh-copy-id -i ~/.ssh/id_ed25519.pub root@178.250.243.28
 ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes root@178.250.243.28 'echo "SSH key works"'
 ```
 
-If the key was generated on the server, generate a dedicated deployment key on
-your own computer and install its public key using the same commands.
+If the key was generated on the server instead, run these commands there to
+authorize it, then use that private key for the GitHub secret below:
+
+```sh
+mkdir -p ~/.ssh
+chmod 700 ~/.ssh
+cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys
+chmod 600 ~/.ssh/authorized_keys
+```
 
 Create a GitHub environment named `production` under **Repository Settings →
 Environments**. Add these environment secrets:
@@ -86,6 +93,12 @@ gateway. Public clients use HTTPS. The gateway routes `/backend/` to the HTTP AP
 `/timetracker.metrics.ClientMetricsUploader/` to gRPC, and serves the dashboard
 for other requests. Validate and reload your existing Caddy configuration using
 its normal deployment procedure; this workflow does not modify or restart Caddy.
+For your existing Caddy container, validate and reload after editing:
+
+```sh
+docker exec shiroforbes-3-caddy-1 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+docker exec shiroforbes-3-caddy-1 caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+```
 
 After pulling the images, the first deployment removes the obsolete standalone
 container named `timetracker-server` to free its network alias. Caddy and the
