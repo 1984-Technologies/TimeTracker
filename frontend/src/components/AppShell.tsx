@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { logout } from "../api";
-import { Clock3 } from "lucide-react";
 import { Link, Outlet } from "react-router-dom";
 
 export function AppShell() {
@@ -23,11 +22,9 @@ export function AppShell() {
       <header className="border-b border-black/5 bg-white">
         <div className="mx-auto flex max-w-7xl items-center justify-between px-5 py-4 sm:px-8">
           <Link to="/" className="flex items-center gap-3" aria-label="TimeTracker home">
-            <span className="grid size-11 place-items-center rounded-xl bg-heading text-white shadow-sm">
-              <Clock3 className="size-5" aria-hidden="true" />
-            </span>
+            <img src="/logo.png" className="size-11 object-contain" alt="" />
             <span>
-              <span className="block text-sm font-semibold tracking-tight text-heading">TimeTracker</span>
+              <span className="block text-xl font-semibold tracking-tight text-heading">TimeTracker</span>
             </span>
           </Link>
           <nav className="flex flex-wrap items-center gap-4 text-sm" aria-label="Main navigation">

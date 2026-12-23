@@ -55,7 +55,7 @@ export function DailyWorkChart({ days, boundary, onBoundaryChange, selectedDay, 
                     return (
                       <button key={day.start} type="button" aria-label={label} title={label} aria-pressed={selected}
                         onClick={() => onSelectDay(day)}
-                        className={`group flex h-full min-w-0 items-end rounded-t-sm outline-offset-2 transition hover:bg-[#c8e3f1] focus-visible:outline-2 focus-visible:outline-accent ${selected ? "bg-[#c8e3f1]" : ""}`}>
+                        className="group flex h-full min-w-0 items-end rounded-t-sm outline-offset-2 focus-visible:outline-2 focus-visible:outline-accent">
                         <span aria-hidden="true" className={`w-full rounded-t-sm transition-colors ${selected ? "bg-accent" : "bg-[#b9d9ea] group-hover:bg-[#8bc0df]"}`}
                           style={{ height: `${day.workMs / 3_600_000 / maxHours * 100}%`, minHeight: day.workMs > 0 ? 2 : 0 }} />
                       </button>

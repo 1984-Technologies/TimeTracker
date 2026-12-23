@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { ApiError, approveDevice, createUser, getDevices, getUsers, type Enrollment } from "../api";
 import { parseEnrollment } from "../enrollment";
 import { ErrorState } from "../components/Feedback";
+import { Laptop, Link2 } from "lucide-react";
 
 export function DevicesPage() {
   const location = useLocation();
@@ -95,9 +96,9 @@ export function DevicesPage() {
     finally { setBusy(false); }
   }
   return <section className="space-y-6">
-    <h1 className="text-3xl font-semibold">Devices</h1>
-    <div className="space-y-4">
-      <h2 className="text-xl font-semibold">Register a device</h2>
+    <h1 className="text-3xl font-semibold tracking-[-0.04em] sm:text-4xl">Devices</h1>
+    <div className="space-y-4 border-t border-black/10 px-4 pt-5 sm:px-6">
+      <div className="flex items-center gap-3"><span className="grid size-10 place-items-center rounded-xl bg-accent/10 text-accent"><Link2 className="size-5" aria-hidden="true" /></span><h2 className="font-semibold tracking-tight">Register a device</h2></div>
       {!enrollment && <>
       <p>Scan, open, or paste the link shown in the desktop client. Approval always requires selecting a user.</p>
       <div className="flex gap-3"><button className="auth-button" onClick={() => void scan()}>Scan QR code</button><button className="auth-secondary" onClick={stopCamera}>Stop camera</button></div>
@@ -111,8 +112,7 @@ export function DevicesPage() {
       {message.text && <p role="status" aria-live="polite" className={message.tone === "error" ? "text-[#b42318]" : message.tone === "success" ? "text-emerald-700" : "text-slate-600"}>{message.text}</p>}
       {users.isError && <ErrorState error={users.error} />}
     </div>
-    <hr className="border-slate-200" />
-    <div><h2 className="mb-4 text-xl font-semibold">Approved devices</h2>
+    <div className="border-t border-black/10 px-4 pt-5 sm:px-6"><div className="mb-4 flex items-center gap-3"><span className="grid size-10 place-items-center rounded-xl bg-accent/10 text-accent"><Laptop className="size-5" aria-hidden="true" /></span><h2 className="font-semibold tracking-tight">Approved devices</h2></div>
       {devices.isPending ? <p>Loading devices…</p> : devices.isError ? <ErrorState error={devices.error} /> : devices.data.length ? <ul className="space-y-3">{devices.data.map((device) => <li key={device.device_id}><p className="break-all font-mono text-sm">{device.device_id}</p><p className="text-slate-500">{users.data?.find((user) => user.id === device.user_id)?.name ?? device.user_id}</p></li>)}</ul> : <p>No devices approved yet.</p>}
     </div>
   </section>;

@@ -45,6 +45,8 @@
 
 .auth-input { display: block; width: 100%; margin-top: .4rem; border: 1px solid #cbd5e1; border-radius: .6rem; padding: .65rem .8rem; background: white; color: #000000; }
 .auth-button, .auth-secondary { border: 1px solid #126fa6; border-radius: .6rem; padding: .65rem 1rem; background: #126fa6; color: white; cursor: pointer; }
+.auth-button { background: #184a76; border-color: #184a76; }
+.auth-button:hover:enabled { background: #103653; border-color: #103653; }
 .auth-secondary { background: white; color: #126fa6; }
 .auth-button:disabled, .auth-secondary:disabled { opacity: .5; cursor: default; }
 .auth-input:focus-visible, .auth-button:focus-visible, .auth-secondary:focus-visible { outline: 3px solid #126fa6; outline-offset: 2px; }

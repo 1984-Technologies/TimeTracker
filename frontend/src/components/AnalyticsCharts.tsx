@@ -76,7 +76,7 @@ function ShareThresholdControl({
     const thresholdMs = Math.round((thresholdPct / 100) * activeWorkMs);
 
     return (
-        <div className="mt-3 flex flex-col gap-2 rounded-xl border border-slate-200/70 bg-slate-50/60 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="mt-3 flex flex-col gap-2 py-2.5 sm:flex-row sm:items-center sm:justify-between">
             <label className="flex flex-1 items-center gap-3 text-xs text-slate-600">
                 <span className="shrink-0 font-medium text-slate-700">Check at least</span>
                 <input

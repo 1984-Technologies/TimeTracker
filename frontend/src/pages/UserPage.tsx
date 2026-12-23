@@ -9,7 +9,7 @@ import { Link, useParams, useSearchParams } from "react-router-dom";
 import { getDailyWork, getUserActions, getUserAnalytics, getUsers, setAppRule, setTabCorrection } from "../api";
 import { HEARTBEAT_TIMEOUT_MS, sortActionsNewestFirst } from "../analytics";
 import { ActivityTimeline } from "../components/ActivityTimeline";
-import { AnalyticsOverview } from "../components/AnalyticsOverview";
+import { AnalyticsConfidence, AnalyticsOverview, AnalyticsSummary } from "../components/AnalyticsOverview";
 import { DailyWorkChart } from "../components/DailyWorkChart";
 import { ErrorState, LoadingState } from "../components/Feedback";
 import { SensorStatusGrid } from "../components/SensorStatusGrid";
@@ -146,13 +146,47 @@ export function UserPage() {
         All users
       </Link>
 
-      <div className="mb-7 flex flex-col justify-between gap-5 xl:flex-row xl:items-end">
-        <div className="flex flex-col gap-5 md:flex-row md:items-end">
+      <div className="mb-7 flex flex-col gap-5">
+        <div className="w-full">
           <div>
-            <h1 className="text-3xl font-semibold tracking-[-0.04em] sm:text-4xl">
-              {users.isPending ? "Loading user…" : user?.name ?? "Unknown user"}
-            </h1>
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+              <h1 className="text-3xl font-semibold tracking-[-0.04em] sm:text-4xl">
+                {users.isPending ? "Loading user…" : user?.name ?? "Unknown user"}
+              </h1>
+              {analytics.isSuccess && <AnalyticsConfidence report={analytics.data} />}
+            </div>
             <p className="mt-2 font-mono text-xs text-slate-400">{userId}</p>
+            {actions.isSuccess && (
+          <div className="relative z-20 mt-4">
+            <h2 className="text-sm font-semibold">Devices</h2>
+            <ul className="mt-3 divide-y divide-black/5">
+              {devices.map((deviceId) => (
+                <li key={deviceId} className="flex flex-col items-stretch justify-between gap-3 py-3 min-[560px]:flex-row min-[560px]:items-center">
+                  <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
+                    <input
+                      type="checkbox"
+                      checked={!excludedDevices.has(deviceId)}
+                      onChange={() => setExcludedDevices((current) => {
+                        const next = new Set(current);
+                        if (next.has(deviceId)) next.delete(deviceId);
+                        else next.add(deviceId);
+                        return next;
+                      })}
+                      className="size-4 shrink-0 accent-accent"
+                    />
+                    <span className="break-all font-mono text-xs text-slate-600">{deviceId}</span>
+                  </label>
+                  <SensorStatusGrid
+                    actions={[...(liveSensors.data ?? []), ...orderedActions].filter((action) => action.device_id === deviceId)}
+                    now={Date.now()}
+                    compact
+                  />
+                </li>
+              ))}
+            </ul>
+            {devices.length === 0 && <p className="mt-2 text-sm text-slate-500">No devices in this time range</p>}
+          </div>
+            )}
           </div>
         </div>
 
@@ -206,6 +240,8 @@ export function UserPage() {
         </form>
       </div>
 
+      {analytics.isSuccess && <AnalyticsSummary report={analytics.data} />}
+
       <DailyWorkChart
         days={workDays.map((day, index) => ({ ...day, workMs: history.data?.[index] ?? 0 }))}
         boundary={boundary}
@@ -239,35 +275,6 @@ export function UserPage() {
         </div>
       ) : (
         <>
-          <div className="relative z-20 mb-6 border-t border-black/10 p-4">
-            <h2 className="text-sm font-semibold">Devices in this activity</h2>
-            <ul className="mt-3 divide-y divide-black/5">
-              {devices.map((deviceId) => (
-                <li key={deviceId} className="flex flex-col items-stretch justify-between gap-3 py-3 min-[560px]:flex-row min-[560px]:items-center">
-                  <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
-                    <input
-                      type="checkbox"
-                      checked={!excludedDevices.has(deviceId)}
-                      onChange={() => setExcludedDevices((current) => {
-                        const next = new Set(current);
-                        if (next.has(deviceId)) next.delete(deviceId);
-                        else next.add(deviceId);
-                        return next;
-                      })}
-                      className="size-4 shrink-0 accent-accent"
-                    />
-                    <span className="break-all font-mono text-xs text-slate-600">{deviceId}</span>
-                  </label>
-                  <SensorStatusGrid
-                    actions={[...(liveSensors.data ?? []), ...orderedActions].filter((action) => action.device_id === deviceId)}
-                    now={Date.now()}
-                    compact
-                  />
-                </li>
-              ))}
-            </ul>
-            {devices.length === 0 && <p className="mt-2 text-sm text-slate-500">No devices in this time range</p>}
-          </div>
           <label className="flex items-center gap-2 px-4 pb-3 text-sm text-slate-700 sm:px-6">
             Activity classifier
             <select value={classifier} className="rounded-md border border-slate-300 bg-white px-2 py-1"
@@ -294,7 +301,6 @@ export function UserPage() {
               </div>
           ) : (
               <>
-                <AnalyticsOverview report={analytics.data} />
                 {(analytics.data.devices?.length ?? 0) >= 2 ? (
                   <div className="space-y-4 border-t border-black/10 p-4 sm:p-6">
                     <h2 className="text-sm font-semibold text-heading">Per-device activity timelines</h2>
@@ -392,6 +398,7 @@ export function UserPage() {
               rangeEnd={appliedRange.end}
             />
           </Suspense>
+          {analytics.isSuccess && <AnalyticsOverview report={analytics.data} />}
 
         </>
       )}

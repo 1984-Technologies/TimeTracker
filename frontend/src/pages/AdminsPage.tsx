@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { changePassword, createAdmin, currentAdmin, getAdmins, logout } from "../api";
 import { ErrorState } from "../components/Feedback";
+import { ShieldCheck } from "lucide-react";
 
 export function AdminsPage() {
   const cache = useQueryClient();
@@ -20,14 +21,14 @@ export function AdminsPage() {
     finally { setBusy(false); }
   }
   return <section className="space-y-6">
-    <h1 className="text-3xl font-semibold">Administrators</h1>
-    <form className="auth-panel space-y-3" onSubmit={(event) => void submit(event)}><h2 className="text-xl font-semibold">Create administrator</h2>
+    <h1 className="text-3xl font-semibold tracking-[-0.04em] sm:text-4xl">Administrators</h1>
+    <form className="space-y-4 border-t border-black/10 px-4 pt-5 sm:px-6" onSubmit={(event) => void submit(event)}><div className="flex items-center gap-3"><span className="grid size-10 place-items-center rounded-xl bg-accent/10 text-accent"><ShieldCheck className="size-5" aria-hidden="true" /></span><h2 className="font-semibold tracking-tight">Create administrator</h2></div>
       <label className="block">Username<input className="auth-input" name="username" required maxLength={200} autoComplete="off" /></label>
       <label className="block">Password<input className="auth-input" type="password" name="password" required maxLength={1024} autoComplete="new-password" /></label>
       <button className="auth-button" disabled={busy}>Create administrator</button>
     </form>
     {message && <p role="status" className={messageIsError ? "text-[#b42318]" : undefined}>{message}</p>}
-    {admins.isPending ? <p>Loading administrators…</p> : admins.isError ? <ErrorState error={admins.error} /> : admins.data.map((admin) => <form key={admin.id} className="auth-panel flex flex-wrap items-end gap-3" onSubmit={(event) => void submit(event, admin.id)}>
+    {admins.isPending ? <p>Loading administrators…</p> : admins.isError ? <ErrorState error={admins.error} /> : admins.data.map((admin) => <form key={admin.id} className="flex flex-wrap items-end gap-3 border-t border-black/10 px-4 pt-5 sm:px-6" onSubmit={(event) => void submit(event, admin.id)}>
       <label className="grow">New password for {admin.username}<input className="auth-input" name="password" type="password" required maxLength={1024} autoComplete="new-password" /></label><button className="auth-secondary" disabled={busy}>Change password</button>
     </form>)}
   </section>;

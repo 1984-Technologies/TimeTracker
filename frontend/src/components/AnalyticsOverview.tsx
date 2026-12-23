@@ -3,6 +3,7 @@ import {
     Brain,
     CheckCircle2,
     Clock,
+    FolderKanban,
     Layers,
     Laptop,
     Repeat,
@@ -134,7 +135,7 @@ function AuthenticitySection({
                 kinematicDistributions={kinematicDistributions}
             />
             <div className="px-5 py-5 sm:px-6">
-                <div className="border-t border-slate-200 pt-4">
+                <div>
                     <AuthenticityChecksBlock verdicts={verdicts} />
                 </div>
             </div>
@@ -142,7 +143,7 @@ function AuthenticitySection({
     );
 }
 
-export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
+export function AnalyticsConfidence({ report }: AnalyticsOverviewProps) {
     const confidence = confidencePresentation(report.overall_human_confidence);
     const devices = report.devices ?? [];
     const multiDevice = devices.length >= 2;
@@ -151,6 +152,16 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
             device.overall_human_confidence !== null && device.overall_human_confidence < 0.8,
     ).length;
 
+    return (
+        <p className={`text-xs font-medium ${confidence.color}`}>
+            {confidence.label}
+            {confidence.pct !== null && ` (${confidence.pct}% human confidence)`}
+            {multiDevice && flaggedDeviceCount > 0 && <> · {flaggedDeviceCount}/{devices.length} devices flagged</>}
+        </p>
+    );
+}
+
+export function AnalyticsSummary({ report }: AnalyticsOverviewProps) {
     const deepWorkShare =
         report.active_work_ms > 0
             ? Math.round((report.deep_work_ms / report.active_work_ms) * 100)
@@ -176,41 +187,8 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
             aria-label="Behavioral analytics"
             className="mb-6 overflow-hidden border-t border-black/10"
         >
-            {/* Шапка секции + бейдж достоверности */}
-            <div className="flex flex-col gap-4 border-b border-slate-100 px-5 py-5 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-                <div className="flex gap-3">
-          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-accent/10 text-accent">
-            <Brain className="size-5" aria-hidden="true" />
-          </span>
-                    <div>
-                        <h2 className="font-semibold tracking-tight">Behavioral analytics</h2>
-                    </div>
-                </div>
-
-                <p className={`text-xs font-medium ${confidence.color}`}>
-                    {confidence.label}
-                    {confidence.pct !== null && ` (${confidence.pct}% human confidence)`}
-                    {multiDevice && flaggedDeviceCount > 0 && (
-                        <> · {flaggedDeviceCount}/{devices.length} devices flagged</>
-                    )}
-                </p>
-            </div>
-
             {/* 4 карточки сводных метрик */}
             <div className="grid grid-cols-1 gap-x-6 px-5 pt-2 sm:grid-cols-2 lg:grid-cols-4 sm:px-6">
-                <div className="min-w-0 border-b border-slate-200 py-3 last:border-b-0 lg:border-b-0">
-                    <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-                        <span>Active time</span>
-                        <Clock className="size-4 text-slate-400" aria-hidden="true" />
-                    </div>
-                    <p className="mt-2 text-2xl font-semibold tracking-tight text-ink">
-                        {formatDetailedDuration(report.active_work_ms)}
-                    </p>
-                    <p className="mt-1 text-xs text-slate-400">
-                        {formatDetailedDuration(report.idle_time_ms)} idle, {formatDetailedDuration(report.total_tracked_ms)} tracked
-                    </p>
-                </div>
-
                 <div className="min-w-0 border-b border-slate-200 py-3 last:border-b-0 lg:border-b-0">
                     <div className="flex items-center justify-between text-xs font-medium text-slate-500">
                         <span>Work</span>
@@ -226,11 +204,24 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
 
                 <div className="min-w-0 border-b border-slate-200 py-3 last:border-b-0 lg:border-b-0">
                     <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+                        <span>Active time</span>
+                        <Clock className="size-4 text-slate-400" aria-hidden="true" />
+                    </div>
+                    <p className="mt-2 text-2xl font-semibold tracking-tight text-ink">
+                        {formatDetailedDuration(report.active_work_ms)}
+                    </p>
+                    <p className="mt-1 text-xs text-slate-400">
+                        {formatDetailedDuration(report.idle_time_ms)} idle, {formatDetailedDuration(report.total_tracked_ms)} tracked
+                    </p>
+                </div>
+
+                <div className="min-w-0 border-b border-slate-200 py-3 last:border-b-0 sm:border-b-0">
+                    <div className="flex items-center justify-between text-xs font-medium text-slate-500">
                         <span className="inline-flex items-center gap-1">
-                            Median focus streak
+                            Avg. focus streak
                             <InfoTooltip
-                                title="Median focus streak"
-                                text="Typical length of uninterrupted work or communication before going idle or switching to a distraction."
+                                title="Avg. focus streak"
+                                text="Median length of uninterrupted work or communication before going idle or switching to a distraction."
                             />
                         </span>
                         <Brain className="size-4 text-accent" aria-hidden="true" />
@@ -246,9 +237,9 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
                 <div className="min-w-0 border-b border-slate-200 py-3 last:border-b-0 lg:border-b-0">
                     <div className="flex items-center justify-between text-xs font-medium text-slate-500">
                         <span className="inline-flex items-center gap-1">
-                            Switches to distraction
+                            Distractions
                             <InfoTooltip
-                                title="Switches to distraction"
+                                title="Distractions"
                                 text="Number of direct jumps from work or communication into a distraction app or site."
                             />
                         </span>
@@ -305,51 +296,22 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
             </div>
 
             
-            {/* Разбивка Deep Work по проектам */}
-            <div className="px-5 pt-5 sm:px-6">
-                <div className="border-t border-slate-200 pt-4">
-                    <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-slate-500">
-              Projects
-            </span>
-                        <span className="text-xs text-slate-400">
-              {report.projects.length}{" "}
-                            {report.projects.length === 1 ? "project" : "projects"} detected
-            </span>
-                    </div>
+        </section>
+    );
+}
 
-                    {report.projects.length === 0 ? (
-                        <p className="mt-3 text-xs text-slate-400">
-                            No named repositories or IDE workspaces detected in window titles for this range.
-                        </p>
-                    ) : (
-                        <ul className="mt-3 space-y-2.5">
-                            {report.projects.map((item) => {
-                                const base = report.deep_work_ms > 0 ? report.deep_work_ms : report.active_work_ms;
-                                const pct = base > 0 ? Math.min(100, Math.round((item.duration_ms / base) * 100)) : 0;
-                                return (
-                                    <li key={item.project} className="space-y-1">
-                                        <div className="flex items-center justify-between text-xs">
-                                            <span className="font-mono font-medium text-slate-800">{item.project}</span>
-                                            <span className="text-slate-500">
-                        {formatDetailedDuration(item.duration_ms)}{" "}
-                                                <span className="text-slate-400">({pct}%)</span>
-                      </span>
-                                        </div>
-                                        <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
-                                            <div
-                                                className="h-full rounded-full bg-accent transition-all"
-                                                style={{ width: `${pct}%` }}
-                                            />
-                                        </div>
-                                    </li>
-                                );
-                            })}
-                        </ul>
-                    )}
-                </div>
+export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
+    const devices = report.devices ?? [];
+    const multiDevice = devices.length >= 2;
+
+    return (
+        <section aria-label="Behavioral analytics details" className="mb-6 overflow-hidden border-t border-black/10">
+            <div className="flex items-center gap-3 border-t border-slate-100 px-5 py-5 sm:px-6">
+                <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-accent/10 text-accent">
+                    <Brain className="size-5" aria-hidden="true" />
+                </span>
+                <h2 className="font-semibold tracking-tight">Human-likeness metrics</h2>
             </div>
-            <ProjectTaskCharts report={report} />
 
             {multiDevice ? (
                 <div className="space-y-4 px-5 py-5 sm:px-6">
@@ -403,7 +365,7 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
                                             }
                                             kinematicDistributions={device.kinematic_distributions}
                                         />
-                                        <div className="border-t border-slate-200/70 pt-3">
+                                        <div className="pt-3">
                                             <AuthenticityChecksBlock verdicts={device.verdicts} />
                                         </div>
                                     </div>
@@ -427,6 +389,52 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
                     }
                 />
             )}
+            <div className="flex flex-col gap-4 border-t border-black/10 px-5 py-5 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+                <div className="flex items-center gap-3">
+                    <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-accent/10 text-accent">
+                        <FolderKanban className="size-5" aria-hidden="true" />
+                    </span>
+                    <h2 className="font-semibold tracking-tight">Projects</h2>
+                </div>
+                <span className="text-xs text-slate-400">
+                    {report.projects.length} {report.projects.length === 1 ? "project" : "projects"} detected
+                </span>
+            </div>
+            <div className="px-5 pt-5 sm:px-6">
+                <div>
+
+                    {report.projects.length === 0 ? (
+                        <p className="mt-3 text-xs text-slate-400">
+                            No named repositories or IDE workspaces detected in window titles for this range.
+                        </p>
+                    ) : (
+                        <ul className="mt-3 space-y-2.5">
+                            {report.projects.map((item) => {
+                                const base = report.deep_work_ms > 0 ? report.deep_work_ms : report.active_work_ms;
+                                const pct = base > 0 ? Math.min(100, Math.round((item.duration_ms / base) * 100)) : 0;
+                                return (
+                                    <li key={item.project} className="space-y-1">
+                                        <div className="flex items-center justify-between text-xs">
+                                            <span className="font-mono font-medium text-slate-800">{item.project}</span>
+                                            <span className="text-slate-500">
+                        {formatDetailedDuration(item.duration_ms)}{" "}
+                                                <span className="text-slate-400">({pct}%)</span>
+                      </span>
+                                        </div>
+                                        <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                                            <div
+                                                className="h-full rounded-full bg-accent transition-all"
+                                                style={{ width: `${pct}%` }}
+                                            />
+                                        </div>
+                                    </li>
+                                );
+                            })}
+                        </ul>
+                    )}
+                </div>
+            </div>
+            <ProjectTaskCharts report={report} />
         </section>
     );
 }

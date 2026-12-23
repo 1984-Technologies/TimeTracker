@@ -2,22 +2,23 @@
   --canvas: #f9ffff;
   --ink: #000000;
   --accent: #126fa6;
-  --muted: #465b69;
+  --muted: #64748b;
   --divider: rgb(24 74 118 / 12%);
-  --control-border: #708594;
+  --control-border: #cbd5e1;
   --danger: #b42318;
   --page-gutter: clamp(20px, 5vw, 32px);
   color-scheme: light;
   color: var(--ink);
   background: var(--canvas);
-  font: 14px/1.5 Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font: 16px/1.5 Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
 }
 
 * { box-sizing: border-box; }
-body { margin: 0; }
+body { margin: 0; min-width: 320px; min-height: 100vh; }
 
 .site-header {
-  border-bottom: 1px solid var(--divider);
   background: #fff;
 }
 
@@ -32,30 +33,29 @@ body { margin: 0; }
   align-items: center;
   gap: 12px;
   padding-block: 16px;
+  font-size: 20px;
   font-weight: 600;
+  letter-spacing: -0.025em;
 }
 
 .brand-mark {
-  display: grid;
+  display: block;
   width: 44px;
   height: 44px;
-  place-items: center;
-  border-radius: 12px;
-  background: #184a76;
-  color: #fff;
+  object-fit: contain;
 }
 
 main { padding-block: 28px; }
 
 h1, h2, p { margin: 0; }
-h1, h2 { font-size: 15px; font-weight: 600; }
+h1 { font-size: 30px; line-height: 1.2; font-weight: 600; }
+h2 { font-size: 16px; font-weight: 600; }
 #status { margin-top: 4px; color: var(--muted); }
 #status[data-state="connection_error"], #status[data-state="stopped"][data-failed="true"] { color: var(--danger); }
 
 .section {
   margin-top: 20px;
   padding-top: 20px;
-  border-top: 1px solid var(--divider);
 }
 
 .row {
@@ -64,10 +64,9 @@ h1, h2 { font-size: 15px; font-weight: 600; }
   align-items: center;
   gap: 12px;
   padding-block: 10px;
-  border-bottom: 1px solid var(--divider);
 }
 
-label { font-weight: 500; }
+label { font-weight: 400; }
 output { display: block; overflow-wrap: anywhere; }
 output, textarea, #browser-token { font: 13px/1.5 ui-monospace, monospace; }
 
@@ -86,18 +85,18 @@ output, textarea, #browser-token { font: 13px/1.5 ui-monospace, monospace; }
 textarea, .token-field {
   width: 100%;
   border: 1px solid var(--control-border);
-  border-radius: 8px;
+  border-radius: .6rem;
   background: #fff;
 }
 
-textarea { resize: vertical; padding: 8px 12px; color: inherit; }
+textarea { resize: vertical; padding: .65rem .8rem; color: inherit; }
 
 .token-field { display: flex; }
 
 #browser-token {
   flex: 1;
   min-width: 0;
-  padding: 8px 12px;
+  padding: .65rem .8rem;
   border: 0;
   border-radius: 8px 0 0 8px;
   background: transparent;
@@ -106,25 +105,25 @@ textarea { resize: vertical; padding: 8px 12px; color: inherit; }
 
 button {
   min-height: 36px;
-  padding: 6px 12px;
+  padding: .65rem 1rem;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: .6rem;
   color: inherit;
   background: transparent;
   font: inherit;
-  font-weight: 500;
+  font-weight: 400;
   cursor: pointer;
 }
 
 button:hover:enabled { background: rgb(24 74 118 / 6%); }
 button:disabled { opacity: .5; cursor: default; }
-button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-button.primary { color: #fff; background: var(--accent); }
-button.primary:hover:enabled { background: #184a76; }
+button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+button.primary { color: #fff; background: #184a76; }
+button.primary:hover:enabled { background: #103653; }
 button.danger { color: #fff; background: var(--danger); }
 button.danger:hover:enabled { background: #8f1c13; }
 button.reveal { min-width: 60px; border-inline-start-color: var(--divider); border-radius: 0 7px 7px 0; }
-#copy, #retry, #close { border-color: var(--control-border); }
+#copy, #retry, #close { border-color: var(--accent); background: #fff; color: var(--accent); }
 
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 #no-browsers { margin-top: 6px; color: var(--muted); }
@@ -134,7 +133,6 @@ button.reveal { min-width: 60px; border-inline-start-color: var(--divider); bord
   align-items: center;
   gap: 10px;
   padding-block: 8px;
-  border-bottom: 1px solid var(--divider);
 }
 #connected-browsers li::before {
   content: "";
