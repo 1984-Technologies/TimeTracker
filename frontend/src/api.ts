@@ -98,6 +98,13 @@ export function getUserAnalytics(
       signal,
   );
 }
+/** Returns active milliseconds for each consecutive pair of UTC millisecond boundaries. */
+export function getDailyWork(userId: string, boundaries: number[], excludeDeviceIds: string[], signal?: AbortSignal): Promise<number[]> {
+  const params = new URLSearchParams({ boundaries: boundaries.join(",") });
+  if (excludeDeviceIds.length) params.set("exclude_device_ids", excludeDeviceIds.join(","));
+  return request<number[]>(`/users/${encodeURIComponent(userId)}/daily-work?${params}`, signal);
+}
+
 export function setTabCorrection(userId: string, observation: TabObservation, label: TabLabel | null) {
   return request<void>(`/users/${encodeURIComponent(userId)}/analytics/tab-correction`, undefined, "PATCH", { observation, label });
 }

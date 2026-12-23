@@ -1,6 +1,7 @@
 use async_trait::async_trait;
+use std::collections::HashSet;
 use time::OffsetDateTime;
-use timetracker_model::UserId;
+use timetracker_model::{DeviceId, UserId};
 
 use super::model::{
     ActivityCategory, ActivityLabel, ActivitySegment, AnalyticsError, DetectorVerdict,
@@ -18,6 +19,21 @@ pub trait TelemetrySource: Send + Sync {
         start: OffsetDateTime,
         end: OffsetDateTime,
     ) -> Result<Vec<TelemetryEvent>, AnalyticsError>;
+
+    /// Fetch only signals needed to reconstruct active time.
+    async fn fetch_work_stream(
+        &self,
+        user_id: UserId,
+        start: OffsetDateTime,
+        end: OffsetDateTime,
+        excluded_devices: Option<&HashSet<DeviceId>>,
+    ) -> Result<Vec<TelemetryEvent>, AnalyticsError> {
+        let mut events = self.fetch_stream(user_id, start, end).await?;
+        if let Some(excluded) = excluded_devices {
+            events.retain(|event| !excluded.contains(&event.device_id));
+        }
+        Ok(events)
+    }
 
     async fn app_rules(
         &self,
