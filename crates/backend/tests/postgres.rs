@@ -675,12 +675,12 @@ async fn postgres_tab_corrections_are_scoped_persisted_and_undoable() {
     for mode in [ClassifierMode::Rules, ClassifierMode::Embeddings] {
         let report = engine.analyze_user(user, start, end, mode).await.unwrap();
         assert_eq!(report.communication_ms, 30_000);
-        assert_eq!(report.intervals[0].rule_label, ActivityLabel::DeepWork);
+        assert_eq!(report.raw_intervals[0].rule_label, ActivityLabel::DeepWork);
         assert_eq!(
-            report.intervals[0].corrected_label,
+            report.raw_intervals[0].corrected_label,
             Some(ActivityLabel::Communication)
         );
-        assert_eq!(report.intervals[0].tab_observation, Some(observation));
+        assert_eq!(report.raw_intervals[0].tab_observation, Some(observation));
     }
 
     assert!(
@@ -700,7 +700,7 @@ async fn postgres_tab_corrections_are_scoped_persisted_and_undoable() {
         .await
         .unwrap();
     assert_eq!(report.deep_work_ms, 30_000);
-    assert_eq!(report.intervals[0].corrected_label, None);
+    assert_eq!(report.raw_intervals[0].corrected_label, None);
     let report = engine
         .analyze_user(user, start, end, ClassifierMode::Embeddings)
         .await
@@ -743,7 +743,7 @@ async fn postgres_tab_corrections_are_scoped_persisted_and_undoable() {
         .await
         .unwrap();
     assert_eq!(report.communication_ms, 10_000);
-    assert_eq!(report.intervals[0].tab_observation, Some(desktop));
+    assert_eq!(report.raw_intervals[0].tab_observation, Some(desktop));
     let report = engine
         .analyze_user(user, at, to, ClassifierMode::Rules)
         .await
@@ -763,7 +763,7 @@ async fn postgres_tab_corrections_are_scoped_persisted_and_undoable() {
         let report = engine.analyze_user(user, at, to, mode).await.unwrap();
         assert_eq!(report.deep_work_ms, 10_000);
         assert_eq!(
-            report.intervals[0].app_rule_label,
+            report.raw_intervals[0].app_rule_label,
             Some(ActivityLabel::DeepWork)
         );
     }

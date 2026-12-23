@@ -46,7 +46,7 @@ function AuthenticityChecksBlock({ verdicts }: { verdicts: DetectorVerdict[] }) 
     return (
         <div>
             <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500">
                     Authenticity checks
                     <InfoTooltip
                         title="Authenticity checks"
@@ -96,8 +96,8 @@ function AuthenticityChecksBlock({ verdicts }: { verdicts: DetectorVerdict[] }) 
                                     aria-hidden="true"
                                 />
                                 <div>
-                                    <p className="font-mono text-xs font-semibold text-amber-900">
-                                        {flag.code}
+                                    <p className="text-xs font-semibold text-amber-900">
+                                        {flag.code.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase())}
                                     </p>
                                     <p className="mt-0.5 text-xs text-amber-900/90">
                                         {flag.description}
@@ -184,9 +184,6 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
           </span>
                     <div>
                         <h2 className="font-semibold tracking-tight">Behavioral analytics</h2>
-                        <p className="mt-0.5 text-xs text-slate-500">
-                            Focus structure, category breakdown &amp; input authenticity
-                        </p>
                     </div>
                 </div>
 
@@ -272,7 +269,7 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
             <div className="px-5 pt-5 sm:px-6">
                 <div className="border-t border-slate-200 pt-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+            <span className="text-xs font-semibold text-slate-500">
               Time distribution
             </span>
                         <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-slate-600">
@@ -312,7 +309,7 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
             <div className="px-5 pt-5 sm:px-6">
                 <div className="border-t border-slate-200 pt-4">
                     <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+            <span className="text-xs font-semibold text-slate-500">
               Projects
             </span>
                         <span className="text-xs text-slate-400">
@@ -358,7 +355,7 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
                 <div className="space-y-4 px-5 py-5 sm:px-6">
                     <div className="border-t border-slate-200 pt-4">
                         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500">
                                 Per-device authenticity &amp; cursor patterns
                                 <InfoTooltip
                                     title="Per-device authenticity & cursor patterns"
@@ -377,7 +374,7 @@ export function AnalyticsOverview({ report }: AnalyticsOverviewProps) {
                                 return (
                                     <div
                                         key={device.device_id}
-                                        className="space-y-4 rounded-2xl border border-slate-200/80 bg-slate-50/40 p-4"
+                                        className="space-y-4 py-4"
                                     >
                                         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-3">
                                             <div className="flex min-w-0 items-center gap-2">

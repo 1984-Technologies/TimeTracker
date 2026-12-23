@@ -1,5 +1,7 @@
+pub mod app_activity;
 pub mod classifier;
 pub mod detectors;
+pub mod merged_tracks;
 pub mod model;
 pub mod ports;
 pub mod probabilistic;
@@ -211,7 +213,9 @@ impl AnalyticsEngine {
                 projects: Vec::new(),
                 overall_human_confidence: None,
                 verdicts: Vec::new(),
-                intervals: Vec::new(),
+                raw_intervals: Vec::new(),
+                intervals: Default::default(),
+                app_activity: Default::default(),
                 input_samples: Vec::new(),
                 project_distributions: Vec::new(),
                 task_distributions: Vec::new(),
@@ -252,7 +256,11 @@ impl AnalyticsEngine {
             by_device.entry(event.device_id.0).or_default().push(event);
         }
 
-        let mut device_entries: Vec<(DeviceAnalyticsReport, Vec<ActivitySegment>)> = Vec::new();
+        let mut device_entries: Vec<(
+            DeviceAnalyticsReport,
+            Vec<ActivitySegment>,
+            Vec<ActivitySegment>,
+        )> = Vec::new();
         let mut all_input_samples: Vec<InputSample> = Vec::new();
 
         for (device_uuid, dev_events) in by_device {
@@ -287,7 +295,6 @@ impl AnalyticsEngine {
                 continue;
             }
 
-            let dev_summary = summarize_segments(&dev_segments, start);
             let dev_verdicts: Vec<DetectorVerdict> = self
                 .detectors
                 .iter()
@@ -305,6 +312,9 @@ impl AnalyticsEngine {
             let dev_kinematic_distributions =
                 probabilistic::compute_kinematic_distributions(&dev_segments);
             let dev_intervals = activity_intervals(&dev_segments, &calibration, &app_rules);
+            let tracks = merged_tracks::merge(&dev_intervals);
+            let stats_segments = apply_merged_classes(&dev_segments, &tracks);
+            let dev_summary = summarize_segments(&stats_segments, start);
 
             all_input_samples.extend(dev_input_samples.iter().cloned());
 
@@ -325,29 +335,40 @@ impl AnalyticsEngine {
                     longest_deep_work_streak_ms: duration_to_ms(dev_summary.longest_deep_streak),
                     overall_human_confidence: dev_confidence,
                     verdicts: dev_verdicts,
-                    intervals: dev_intervals,
+                    intervals: tracks,
+                    raw_intervals: dev_intervals,
                     input_samples: dev_input_samples,
                     confidence_timeline: dev_confidence_timeline,
                     human_confidence_distribution: dev_human_confidence_distribution,
                     kinematic_distributions: dev_kinematic_distributions,
                 },
+                stats_segments,
                 dev_segments,
             ));
         }
 
-        device_entries.sort_by(|(a, _), (b, _)| {
+        device_entries.sort_by(|(a, _, _), (b, _, _)| {
             b.active_work_ms
                 .cmp(&a.active_work_ms)
                 .then_with(|| b.total_tracked_ms.cmp(&a.total_tracked_ms))
                 .then_with(|| a.device_id.0.cmp(&b.device_id.0))
         });
 
-        let (devices, device_segments): (Vec<_>, Vec<_>) = device_entries.into_iter().unzip();
+        let mut devices = Vec::new();
+        let mut device_segments = Vec::new();
+        let mut raw_device_segments = Vec::new();
+        for (device, segments, raw) in device_entries {
+            devices.push(device);
+            device_segments.push(segments);
+            raw_device_segments.push(raw);
+        }
         let segment_slices: Vec<&[ActivitySegment]> =
             device_segments.iter().map(Vec::as_slice).collect();
-        let merged_segments = timeline::merge_device_timelines(&segment_slices);
+        let (merged_segments, merged_sources) =
+            timeline::merge_device_timelines_with_sources(&segment_slices);
 
-        let summary = summarize_segments(&merged_segments, start);
+        let summary =
+            summarize_segments_with_sources(&merged_segments, start, Some(&merged_sources));
         let mut projects: Vec<ProjectBreakdown> = summary
             .project_totals
             .into_values()
@@ -393,12 +414,48 @@ impl AnalyticsEngine {
             probabilistic::compute_project_distributions(&merged_segments, active_work_ms);
         let task_distributions =
             probabilistic::compute_task_distributions(&merged_segments, active_work_ms);
+        let raw_slices: Vec<&[ActivitySegment]> =
+            raw_device_segments.iter().map(Vec::as_slice).collect();
+        let raw_merged_segments = timeline::merge_device_timelines(&raw_slices);
         let intervals = if devices.len() == 1 {
-            devices[0].intervals.clone()
+            devices[0].raw_intervals.clone()
         } else {
-            activity_intervals(&merged_segments, &calibration, &app_rules)
+            activity_intervals(&raw_merged_segments, &calibration, &app_rules)
         };
         all_input_samples.sort_by_key(|sample| sample.end);
+
+        let mut aggregate_tracks = merged_tracks::MergedTracks::default();
+        let mut run_start = 0;
+        while run_start < merged_segments.len() {
+            let mut run_end = run_start + 1;
+            while run_end < merged_segments.len()
+                && merged_sources[run_end] == merged_sources[run_start]
+            {
+                run_end += 1;
+            }
+            let run_intervals = activity_intervals(
+                &merged_segments[run_start..run_end],
+                &calibration,
+                &app_rules,
+            );
+            let run_tracks = merged_tracks::merge(&run_intervals);
+            aggregate_tracks.apps.extend(run_tracks.apps);
+            for segment in &run_intervals {
+                let label = if segment.is_idle {
+                    ActivityLabel::Idle
+                } else {
+                    segment.label
+                };
+                aggregate_tracks.classes.push(merged_tracks::ClassSpan {
+                    start: segment.start,
+                    end: segment.end,
+                    label,
+                    corrected: segment.corrected_label.is_some()
+                        || segment.app_rule_label.is_some(),
+                });
+            }
+            run_start = run_end;
+        }
 
         Ok(AnalyticsReport {
             total_tracked_ms: duration_to_ms(summary.active_work + summary.idle_time),
@@ -414,7 +471,9 @@ impl AnalyticsEngine {
             projects,
             overall_human_confidence,
             verdicts,
-            intervals,
+            app_activity: app_activity::calculate(&aggregate_tracks, &intervals),
+            intervals: aggregate_tracks,
+            raw_intervals: intervals,
             input_samples: all_input_samples,
             project_distributions,
             task_distributions,
@@ -524,6 +583,31 @@ fn activity_intervals(
     intervals
 }
 
+fn apply_merged_classes(
+    segments: &[ActivitySegment],
+    tracks: &merged_tracks::MergedTracks,
+) -> Vec<ActivitySegment> {
+    let mut result = Vec::with_capacity(segments.len());
+    let mut cursor = 0;
+    for segment in segments {
+        while cursor < tracks.classes.len() && tracks.classes[cursor].end <= segment.start {
+            cursor += 1;
+        }
+        let mut item = segment.clone();
+        if !item.is_idle
+            && let Some(span) = tracks.classes.get(cursor)
+            && span.start <= item.start
+            && span.end >= item.end
+            && let Some(category) = span.label.category()
+            && ActivityLabel::from(&item.category) != span.label
+        {
+            item.category = category;
+        }
+        result.push(item);
+    }
+    result
+}
+
 fn duration_to_ms(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
@@ -574,6 +658,14 @@ struct SegmentSummary {
 }
 
 fn summarize_segments(segments: &[ActivitySegment], start: OffsetDateTime) -> SegmentSummary {
+    summarize_segments_with_sources(segments, start, None)
+}
+
+fn summarize_segments_with_sources(
+    segments: &[ActivitySegment],
+    start: OffsetDateTime,
+    sources: Option<&[usize]>,
+) -> SegmentSummary {
     let mut active_work = Duration::ZERO;
     let mut idle_time = Duration::ZERO;
     let mut deep_work = Duration::ZERO;
@@ -594,10 +686,11 @@ fn summarize_segments(segments: &[ActivitySegment], start: OffsetDateTime) -> Se
     // Ключ — нижний регистр имени проекта, значение — (оригинальное отображаемое имя, длительность)
     let mut project_totals: HashMap<String, (String, Duration)> = HashMap::new();
 
-    for seg in segments {
+    for (index, seg) in segments.iter().enumerate() {
         let dur = seg.duration();
+        let device_changed = index > 0 && sources.is_some_and(|ids| ids[index] != ids[index - 1]);
 
-        if seg.is_idle || previous_end < seg.start {
+        if seg.is_idle || previous_end < seg.start || device_changed {
             if !current_streak.is_zero() {
                 focus_streaks_ms.push(duration_to_ms(current_streak));
                 current_streak = Duration::ZERO;
@@ -762,7 +855,7 @@ mod tests {
                 .windows(2)
                 .map(|day| {
                     report
-                        .intervals
+                        .raw_intervals
                         .iter()
                         .filter(|i| !i.is_idle)
                         .map(|i| {
@@ -878,9 +971,9 @@ mod tests {
         assert_eq!(report.idle_time_ms, 65_000);
         assert_eq!(report.total_tracked_ms, 160_000);
         assert_eq!(report.longest_deep_work_streak_ms, 60_000);
-        assert_eq!(report.intervals[0].end, ts(60));
-        assert_eq!(report.intervals[1].start, ts(200));
-        let idle = &report.intervals[2];
+        assert_eq!(report.raw_intervals[0].end, ts(60));
+        assert_eq!(report.raw_intervals[1].start, ts(200));
+        let idle = &report.raw_intervals[2];
         assert_eq!(idle.start, ts(235));
         assert!(idle.is_idle);
         assert_eq!(idle.app.as_deref(), Some("jetbrains-rustrover"));
@@ -893,7 +986,24 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(report.total_tracked_ms, 0);
-        assert!(report.intervals.is_empty());
+        assert!(report.raw_intervals.is_empty());
+    }
+
+    #[test]
+    fn focus_streaks_break_at_device_changes() {
+        let segment = |start, end| ActivitySegment {
+            start: ts(start),
+            end: ts(end),
+            is_idle: false,
+            context: None,
+            category: ActivityCategory::DeepWork { project: None },
+            buckets: Vec::new(),
+        };
+        let segments = vec![segment(0, 10), segment(10, 30)];
+        let summary = summarize_segments_with_sources(&segments, ts(0), Some(&[0, 1]));
+        assert_eq!(summary.median_focus_streak_ms, 15_000);
+        assert_eq!(summary.longest_deep_streak, Duration::from_secs(20));
+        assert_eq!(summary.active_work, Duration::from_secs(30));
     }
 
     #[tokio::test]
@@ -931,7 +1041,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(report.context_switches, 1);
-            assert_eq!(report.median_focus_streak_ms, 22_500);
+            assert_eq!(report.median_focus_streak_ms, 23_000);
             assert_eq!(report.deep_work_ms, 35_000);
             assert_eq!(report.uncategorized_ms, 5_000);
         }
@@ -987,7 +1097,7 @@ mod tests {
         assert_eq!(report.context_switches, 0);
         assert_eq!(report.median_focus_streak_ms, 60_000);
         assert_eq!(
-            report.intervals,
+            report.raw_intervals,
             vec![
                 ActivityInterval {
                     start: ts(0),

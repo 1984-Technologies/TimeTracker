@@ -35,8 +35,9 @@ function windowDuration(milliseconds: number) {
     .filter(Boolean).join(" ") || "<1s";
 }
 
-export function ActivityTimeline({ intervals, inputSamples = emptySamples, actions = emptyActions, rangeStart, rangeEnd, zoomToActivity = false, onCorrectTab, onSetAppRule }: {
+export function ActivityTimeline({ intervals, mergedTracks, inputSamples = emptySamples, actions = emptyActions, rangeStart, rangeEnd, zoomToActivity = false, onCorrectTab, onSetAppRule }: {
   intervals: ActivityInterval[];
+  mergedTracks?: import("../types").MergedTracks;
   inputSamples?: InputSample[];
   actions?: UserAction[];
   rangeStart: string;
@@ -56,7 +57,7 @@ export function ActivityTimeline({ intervals, inputSamples = emptySamples, actio
   const [saveError, setSaveError] = useState<string | null>(null);
   const marker = selected ?? cursor;
   const [hidden, setHidden] = useState<ReadonlySet<number>>(new Set());
-  const tracks = useMemo(() => activityTracks(intervals), [intervals]);
+  const tracks = useMemo(() => activityTracks(intervals, mergedTracks), [intervals, mergedTracks]);
   const samples = useMemo(() => prepareSamples(inputSamples), [inputSamples]);
   const start = Date.parse(rangeStart);
   // Keep the bin boundaries fixed during hover and advance them when fresh data arrives.
@@ -215,10 +216,10 @@ export function ActivityTimeline({ intervals, inputSamples = emptySamples, actio
         ctx.fillText("No input samples in this range", 36, baseline - 45);
       }
       ctx.lineWidth = 1.6;
+      ctx.setLineDash([]);
       rates.forEach(({ values, max }, index) => {
         if (hidden.has(index) || max === 0) return;
         ctx.strokeStyle = series[index][1];
-        ctx.setLineDash(index === 1 ? [6, 3] : index === 2 ? [2, 3] : []);
         ctx.beginPath();
         values.forEach((value, i) => {
           const y = baseline - value * 82;
@@ -228,7 +229,6 @@ export function ActivityTimeline({ intervals, inputSamples = emptySamples, actio
         });
         ctx.stroke();
       });
-      ctx.setLineDash([]);
       if (marker !== null && marker >= from && marker <= to) {
         ctx.strokeStyle = "#526875";
         ctx.lineWidth = 1;
@@ -388,7 +388,7 @@ export function ActivityTimeline({ intervals, inputSamples = emptySamples, actio
           </button>
         ))}
       </div>
-      <div className="mt-2 grid grid-cols-[5.75rem_minmax(0,1fr)] gap-x-2 rounded-lg border border-slate-200 bg-white p-2 sm:grid-cols-[7rem_minmax(0,1fr)] sm:p-3">
+      <div className="mt-2 grid grid-cols-[5.75rem_minmax(0,1fr)] gap-x-2 py-2 sm:grid-cols-[7rem_minmax(0,1fr)] sm:py-3">
         <div className="relative text-xs text-slate-600">
           <span className="absolute font-medium" style={{ top: laneTop.apps + 4 }}>Apps</span>
           <span className="absolute font-medium" style={{ top: laneTop.classification + 4 }}>Activity</span>

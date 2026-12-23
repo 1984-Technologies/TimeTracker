@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   actionKindName,
+  appActivityChartFromReport,
   buildAppActivityChart,
   deriveSensorStatuses,
   sortActionsNewestFirst,
@@ -9,6 +10,14 @@ import {
 import type { UserAction, UserActionKind } from "../src/types";
 
 const deviceId = "00000000-0000-4000-8000-000000000001";
+
+test("application chart uses backend durations and preserves empty time buckets", () => {
+  const chart = appActivityChartFromReport({ buckets: [{ start_ms: 0, durations_ms: { editor: 60_000 } }], totals: { editor: 60_000 } }, new Date(0).toISOString(), new Date(1_800_000).toISOString());
+  assert.equal(chart.totalActiveMilliseconds, 60_000);
+  assert.equal(chart.buckets.length, 2);
+  assert.equal(chart.buckets[0].app0, 100);
+  assert.equal(chart.buckets[1].activeMinutes, 0);
+});
 
 function action(id: number, occurredAt: string, kind: UserActionKind): UserAction {
   return {

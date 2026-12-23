@@ -149,9 +149,6 @@ export function UserPage() {
       <div className="mb-7 flex flex-col justify-between gap-5 xl:flex-row xl:items-end">
         <div className="flex flex-col gap-5 md:flex-row md:items-end">
           <div>
-            <p className="mb-2 text-xs font-semibold uppercase tracking-[0.18em] text-accent">
-              User activity
-            </p>
             <h1 className="text-3xl font-semibold tracking-[-0.04em] sm:text-4xl">
               {users.isPending ? "Loading user…" : user?.name ?? "Unknown user"}
             </h1>
@@ -317,7 +314,7 @@ export function UserPage() {
                       return (
                         <div
                           key={device.device_id}
-                          className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white"
+                          className="overflow-hidden"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5 text-xs">
                             <span className="break-all font-mono font-semibold text-ink">
@@ -334,7 +331,8 @@ export function UserPage() {
                           </div>
                           <ActivityTimeline
                             key={`${userId}:${device.device_id}:${appliedRange.start}:${appliedRange.end}:${dayFocus?.revision ?? 0}`}
-                            intervals={device.intervals ?? []}
+                            intervals={device.raw_intervals ?? []}
+                            mergedTracks={device.intervals}
                             inputSamples={device.input_samples}
                             actions={sourceActions.filter((action) => action.device_id === device.device_id)}
                             onCorrectTab={async (observation, label) => {
@@ -356,7 +354,8 @@ export function UserPage() {
                 ) : (
                   <ActivityTimeline
                     key={`${userId}:${appliedRange.start}:${appliedRange.end}:${excludedDeviceIds.join(",")}:${dayFocus?.revision ?? 0}`}
-                    intervals={analytics.data.devices?.[0]?.intervals ?? analytics.data.intervals ?? []}
+                    intervals={analytics.data.devices?.[0]?.raw_intervals ?? analytics.data.raw_intervals ?? []}
+                    mergedTracks={analytics.data.devices?.[0]?.intervals ?? analytics.data.intervals}
                     inputSamples={analytics.data.devices?.[0]?.input_samples ?? analytics.data.input_samples}
                     actions={
                       analytics.data.devices?.length === 1
@@ -388,7 +387,7 @@ export function UserPage() {
             }
           >
             <AppActivityChart
-              actions={sourceActions}
+              activity={analytics.data?.app_activity}
               rangeStart={appliedRange.start}
               rangeEnd={appliedRange.end}
             />

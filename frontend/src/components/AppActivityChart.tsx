@@ -1,17 +1,17 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { BarChart3 } from "lucide-react";
-import { buildAppActivityChart, formatDuration } from "../analytics";
+import { appActivityChartFromReport, formatDuration } from "../analytics";
 import { InfoTooltip } from "./InfoTooltip";
-import type { UserAction } from "../types";
+import type { AppActivity } from "../types";
 
 interface AppActivityChartProps {
-  actions: UserAction[];
+  activity?: AppActivity;
   rangeStart: string;
   rangeEnd: string;
 }
 
-export function AppActivityChart({ actions, rangeStart, rangeEnd }: AppActivityChartProps) {
+export function AppActivityChart({ activity, rangeStart, rangeEnd }: AppActivityChartProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const effectiveRangeEnd = useMemo(() => {
     const startMs = Date.parse(rangeStart);
@@ -21,9 +21,9 @@ export function AppActivityChart({ actions, rangeStart, rangeEnd }: AppActivityC
       return rangeEnd;
     }
     return new Date(Math.min(endMs, nowMs)).toISOString();
-  }, [rangeStart, rangeEnd, actions]);
+  }, [rangeStart, rangeEnd, activity]);
 
-  const chart = buildAppActivityChart(actions, rangeStart, effectiveRangeEnd);
+  const chart = appActivityChartFromReport(activity, rangeStart, effectiveRangeEnd);
   const chartWidth = Math.max(760, chart.buckets.length * 12);
   const labelInterval = Math.max(0, Math.ceil(chart.buckets.length / 8) - 1);
 

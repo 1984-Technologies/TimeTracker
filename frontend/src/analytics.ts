@@ -148,6 +148,31 @@ function bucketLabels(timestamp: number, rangeMilliseconds: number) {
   };
 }
 
+export function appActivityChartFromReport(data: import("./types").AppActivity | undefined, rangeStart: string, rangeEnd: string): AppActivityChartData {
+  if (!data) return { buckets: [], series: [], totalActiveMilliseconds: 0 };
+  const series = Object.entries(data.totals).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([appId, totalMilliseconds], index) => ({ key: `app${index}`, appId, color: appColor(appId), totalMilliseconds }));
+  const byApp = new Map(series.map((item) => [item.appId, item]));
+  const rangeMilliseconds = Date.parse(rangeEnd) - Date.parse(rangeStart);
+  const byBucket = new Map(data.buckets.map((bucket) => [bucket.start_ms, bucket.durations_ms]));
+  const start = Date.parse(rangeStart), end = Date.parse(rangeEnd);
+  const timestamps: number[] = [];
+  if (Number.isFinite(start) && Number.isFinite(end)) {
+    for (let at = Math.floor(start / BUCKET_MS) * BUCKET_MS; at < end; at += BUCKET_MS) timestamps.push(at);
+  }
+  const buckets = timestamps.map((start_ms) => {
+    const durations_ms = byBucket.get(start_ms) ?? {};
+    const total = Object.values(durations_ms).reduce((sum, value) => sum + value, 0);
+    const bucket: AppActivityBucket = { timestamp: start_ms, ...bucketLabels(start_ms, rangeMilliseconds), activeMinutes: total / 60_000 };
+    for (const [appId, duration] of Object.entries(durations_ms)) {
+      const item = byApp.get(appId);
+      if (item && total > 0) bucket[item.key] = duration / total * 100;
+    }
+    return bucket;
+  });
+  return { buckets, series, totalActiveMilliseconds: series.reduce((sum, item) => sum + item.totalMilliseconds, 0) };
+}
+
 export function buildAppActivityChart(
   actions: UserAction[],
   rangeStart: string,

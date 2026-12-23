@@ -158,7 +158,7 @@ impl BucketCadenceDetector {
                     end: last,
                     code: "periodic_mouse_jiggler".to_owned(),
                     description: format!(
-                        "Обнаружены периодические движения мыши без кликов и ввода с интервалом ~{mean:.1}с (CV={cv:.3})"
+                        "Periodic mouse movement without clicks or keyboard input at ~{mean:.1} s intervals (CV={cv:.3})"
                     ),
                 });
             }
@@ -243,7 +243,7 @@ impl BucketCadenceDetector {
                 end,
                 code: "uniform_synthetic_motion".to_owned(),
                 description: format!(
-                    "Неестественно равномерная плотность движений мыши (~{mean:.1} событий/10с, CV={cv:.3}) без клавиатуры"
+                    "Unusually uniform mouse movement (~{mean:.1} events/10 s, CV={cv:.3}) without keyboard input"
                 ),
             });
         }
@@ -269,7 +269,7 @@ impl BucketCadenceDetector {
                         end,
                         code: "sustained_mouse_only_no_keyboard".to_owned(),
                         description: format!(
-                            "Длительная непрерывная активность одной мышью ({} бакетов подряд) без нажатий клавиш и кликов",
+                            "Extended continuous mouse-only activity ({} consecutive intervals) without keystrokes or clicks",
                             run.len()
                         ),
                     });
@@ -291,7 +291,7 @@ impl BucketCadenceDetector {
                         end,
                         code: "sustained_mouse_only_no_keyboard".to_owned(),
                         description: format!(
-                            "Длительная непрерывная активность одной мышью ({} бакетов подряд) без нажатий клавиш и кликов",
+                            "Extended continuous mouse-only activity ({} consecutive intervals) without keystrokes or clicks",
                             run.len()
                         ),
                     });
@@ -308,7 +308,7 @@ impl BucketCadenceDetector {
                 end,
                 code: "sustained_mouse_only_no_keyboard".to_owned(),
                 description: format!(
-                    "Длительная непрерывная активность одной мышью ({} бакетов подряд) без нажатий клавиш и кликов",
+                    "Extended continuous mouse-only activity ({} consecutive intervals) without keystrokes or clicks",
                     run.len()
                 ),
             });

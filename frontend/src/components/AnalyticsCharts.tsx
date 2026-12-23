@@ -166,7 +166,7 @@ function KinematicHistogramCard({
     bins: KinematicDistributionBucket[];
 }) {
     return (
-        <div className="rounded-xl border border-slate-200/70 bg-slate-50/40 p-3">
+        <div className="py-3">
             <div className="mb-2 flex items-baseline justify-between gap-2">
                 <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700">
                     {title}
@@ -252,10 +252,10 @@ export function AuthenticityCharts({
             {(timelineData.length > 0 || humanConfidenceDistribution !== null) && (
                 <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                     {timelineData.length > 0 && (
-                        <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
+                        <div className="py-4">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div>
-                                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500">
                                         Human activity over time
                                         <InfoTooltip
                                             title="Human activity over time"
@@ -263,9 +263,6 @@ export function AuthenticityCharts({
                                             details="Dashed lines show 80% (natural) and 50% (anomalous). Hover any point to see which check triggered."
                                         />
                                     </span>
-                                    <p className="mt-0.5 text-xs text-slate-400">
-                                        Likelihood that input is human in each interval
-                                    </p>
                                 </div>
                                 <span className="rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-600">
                                     {timelineData.length}{" "}
@@ -326,10 +323,10 @@ export function AuthenticityCharts({
                     )}
 
                     {humanConfidenceDistribution && (
-                        <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
+                        <div className="py-4">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div>
-                                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500">
                                         Human confidence range
                                         <InfoTooltip
                                             title="Human confidence range"
@@ -337,9 +334,6 @@ export function AuthenticityCharts({
                                             details={`Model: Beta(${humanConfidenceDistribution.alpha.toFixed(1)}, ${humanConfidenceDistribution.beta.toFixed(1)}). The likely range covers the central 80% probability interval.`}
                                         />
                                     </span>
-                                    <p className="mt-0.5 text-xs text-slate-400">
-                                        Estimated overall score and certainty from observed input
-                                    </p>
                                 </div>
                                 <div className="flex flex-wrap gap-1.5 text-[11px] font-medium">
                                     <span className="rounded-lg bg-slate-100 px-2 py-1 text-slate-700">
@@ -398,10 +392,10 @@ export function AuthenticityCharts({
             )}
 
             {kinematicDistributions && (
-                <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
+                <div className="py-4">
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                         <div>
-                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500">
                                 Cursor movement patterns
                                 <InfoTooltip
                                     title="Cursor movement patterns"
@@ -409,7 +403,7 @@ export function AuthenticityCharts({
                                 />
                             </span>
                             <p className="mt-0.5 text-xs text-slate-400">
-                                Green = natural human movement · Amber = automated or unusual
+                                Blue = natural human movement · Amber = automated or unusual
                             </p>
                         </div>
                         <span className="rounded-lg bg-slate-100 px-2 py-1 text-[11px] font-medium text-slate-600">
@@ -499,10 +493,10 @@ export function ProjectTaskCharts({ report }: AnalyticsChartsProps) {
         <div className="space-y-5 px-5 pt-5 sm:px-6">
 
             {activeProject && (
-                <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
+                <div className="py-4">
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                         <div>
-                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500">
                                 Estimated time on project
                                 <InfoTooltip
                                     title="Estimated time on project"
@@ -510,9 +504,6 @@ export function ProjectTaskCharts({ report }: AnalyticsChartsProps) {
                                     details="Drag the slider below to check how likely it is that at least X% of active time went to this project."
                                 />
                             </span>
-                            <p className="mt-0.5 text-xs text-slate-400">
-                                Confirmed IDE/repo time plus nearby terminal, docs &amp; browser work
-                            </p>
                         </div>
 
                         <div className="flex flex-wrap gap-1.5">
@@ -612,10 +603,10 @@ export function ProjectTaskCharts({ report }: AnalyticsChartsProps) {
             )}
 
             {activeTask && (
-                <div className="rounded-2xl border border-slate-200/80 bg-white p-4">
+                <div className="py-4">
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                         <div>
-                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500">
                                 Estimated time per task
                                 <InfoTooltip
                                     title="Estimated time per task"
@@ -623,9 +614,6 @@ export function ProjectTaskCharts({ report }: AnalyticsChartsProps) {
                                     details="Match confidence reflects how explicit the task signal was (ticket IDs score higher than filenames)."
                                 />
                             </span>
-                            <p className="mt-0.5 text-xs text-slate-400">
-                                Grouped by ticket/PR IDs and source files, plus nearby work
-                            </p>
                         </div>
 
                         <div className="flex flex-wrap gap-1.5">

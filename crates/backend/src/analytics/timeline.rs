@@ -299,11 +299,20 @@ fn has_overlapping_bucket(
 pub(super) fn merge_device_timelines(
     device_timelines: &[&[ActivitySegment]],
 ) -> Vec<ActivitySegment> {
+    merge_device_timelines_with_sources(device_timelines).0
+}
+
+pub(super) fn merge_device_timelines_with_sources(
+    device_timelines: &[&[ActivitySegment]],
+) -> (Vec<ActivitySegment>, Vec<usize>) {
     if device_timelines.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     if device_timelines.len() == 1 {
-        return device_timelines[0].to_vec();
+        return (
+            device_timelines[0].to_vec(),
+            vec![0; device_timelines[0].len()],
+        );
     }
 
     let mut boundaries: Vec<OffsetDateTime> = device_timelines
@@ -314,6 +323,7 @@ pub(super) fn merge_device_timelines(
     boundaries.dedup();
 
     let mut merged: Vec<ActivitySegment> = Vec::new();
+    let mut sources = Vec::new();
 
     for window in boundaries.windows(2) {
         let t0 = window[0];
@@ -323,9 +333,10 @@ pub(super) fn merge_device_timelines(
         }
 
         let mut winner: Option<&ActivitySegment> = None;
+        let mut source = 0;
         let mut winner_key: Option<(bool, u8, bool)> = None;
 
-        for timeline in device_timelines {
+        for (device_index, timeline) in device_timelines.iter().enumerate() {
             for seg in *timeline {
                 if seg.start <= t0 && seg.end >= t1 {
                     let key = (
@@ -335,6 +346,7 @@ pub(super) fn merge_device_timelines(
                     );
                     if winner_key.is_none_or(|best| key > best) {
                         winner = Some(seg);
+                        source = device_index;
                         winner_key = Some(key);
                     }
                 }
@@ -346,6 +358,7 @@ pub(super) fn merge_device_timelines(
         };
 
         if let Some(last) = merged.last_mut()
+            && sources.last() == Some(&source)
             && last.end == t0
             && last.is_idle == winner.is_idle
             && last.context == winner.context
@@ -353,6 +366,7 @@ pub(super) fn merge_device_timelines(
         {
             last.end = t1;
         } else {
+            sources.push(source);
             merged.push(ActivitySegment {
                 start: t0,
                 end: t1,
@@ -364,7 +378,7 @@ pub(super) fn merge_device_timelines(
         }
     }
 
-    merged
+    (merged, sources)
 }
 
 pub(crate) const HEARTBEAT_TIMEOUT: TimeDuration = TimeDuration::seconds(90);
