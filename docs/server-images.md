@@ -32,4 +32,8 @@ Linux and Windows clients can run natively alongside this stack.
 
 `docker compose -f compose.server.yaml up --build` remains available for local
 image builds. Image archives are retained for 14 days in Actions; no container
-registry credentials are needed.
+registry credentials are needed to download these artifacts.
+
+Pushes to `main` additionally publish both images to GHCR with commit SHA tags.
+For server updates through the **Deploy server** button and the public GHCR
+package setup, see [production deployment](deployment.md).

@@ -2,6 +2,10 @@
 
 Nothing special. Just another time tracker written in Rust.
 
+For the hosted server, see [manual deployment from GitHub Actions](docs/deployment.md).
+Main builds publish versioned server/dashboard images to GHCR; the **Deploy server**
+button updates the remote stack behind the existing Caddy HTTPS endpoint.
+
 ## Start the project
 
 Three Compose configurations, with fixed ports: dashboard `5173`, API `8239`,

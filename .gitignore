@@ -3,6 +3,9 @@
 # Rust
 target/
 crates/client/generated/
+production.env
+release.env
+previous-release.env
 
 !.github/
 !.github/**
