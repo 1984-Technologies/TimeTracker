@@ -9,6 +9,7 @@ services:
       interval: 2s
       retries: 20
   backend:
+    image: timetracker-server:local
     build: .
     environment:
       DATABASE_URL: postgres://postgres:postgres@db:5432/app_db
@@ -36,6 +37,7 @@ services:
       interval: 2s
       retries: 20
   dashboard:
+    image: timetracker-dashboard:local
     build: {context: ., dockerfile: frontend/Dockerfile}
     ports: ["5173:80"]
     depends_on:

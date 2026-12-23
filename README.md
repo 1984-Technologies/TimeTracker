@@ -17,7 +17,29 @@ Starts PostgreSQL, the server, and the dashboard. The server prints the dashboar
 link and hostname to enter in the client. For remote clients, prefix the command
 with `SERVER_HOST=192.168.1.20` using your server's IP/hostname.
 
-### B — Client (Linux)
+The **Server Docker images** workflow also produces ready-to-load server and
+dashboard image artifacts. See [using CI-built images](docs/server-images.md) to
+start Compose with `--no-build` instead of compiling locally.
+
+### B — Native client (recommended)
+
+Download `timetracker-client-linux-x64` from the **Linux client** workflow or
+`timetracker-client-windows-x64` from **Windows client** in GitHub Actions. Both
+workflows build on pushes to `main` and this feature branch, pull requests, tags,
+and manual runs.
+
+For Linux, extract the ZIP and its tarball, then run `./timetracker-client` in your
+desktop session. For Windows, extract the ZIP and open `TimeTracker.exe`. Both
+default to the local server; approve the device through the dashboard after opening
+the client's registration link. See the [Linux instructions](docs/linux-client.md)
+and [Windows instructions](docs/windows-client.md) for runtime requirements and
+remote server addresses.
+
+Native clients use your desktop session directly, without container display,
+D-Bus, or input-device mounts. Linux still needs GUI libraries and host input
+permissions; a local Rust build is not required.
+
+### Optional — Client container (Linux)
 
 ```sh
 docker compose -f compose.client.yaml run --build --rm client
