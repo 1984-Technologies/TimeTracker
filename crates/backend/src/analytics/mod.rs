@@ -88,6 +88,87 @@ impl AnalyticsEngine {
         }
     }
 
+    /// Compute active time for adjacent UTC boundaries supplied by the caller.
+    pub async fn daily_work(
+        &self,
+        user_id: UserId,
+        boundaries: &[OffsetDateTime],
+        excluded_devices: Option<&HashSet<DeviceId>>,
+    ) -> Result<Vec<u64>, AnalyticsError> {
+        if boundaries.len() < 2
+            || boundaries.len() > 367
+            || boundaries.windows(2).any(|w| w[0] >= w[1])
+        {
+            return Err(AnalyticsError::InvalidRange(
+                "provide 2 to 367 strictly increasing boundaries".into(),
+            ));
+        }
+        let start = boundaries[0];
+        let requested_end = boundaries[boundaries.len() - 1];
+        if requested_end - start > time::Duration::days(366) {
+            return Err(AnalyticsError::InvalidRange(
+                "daily work range must not exceed 366 days".into(),
+            ));
+        }
+        let end = requested_end.min(OffsetDateTime::now_utc());
+        let mut totals = vec![0; boundaries.len() - 1];
+        if start >= end {
+            return Ok(totals);
+        }
+        struct NoClassification;
+        impl ActivityClassifier for NoClassification {
+            fn classify(&self, _: &WorkContext) -> ActivityCategory {
+                ActivityCategory::Uncategorized
+            }
+        }
+        let events = self
+            .source
+            .fetch_work_stream(user_id, start, end, excluded_devices)
+            .await?;
+        let mut by_device: BTreeMap<uuid::Uuid, Vec<TelemetryEvent>> = BTreeMap::new();
+        for event in events {
+            if !excluded_devices.is_some_and(|ids| ids.contains(&event.device_id)) {
+                by_device.entry(event.device_id.0).or_default().push(event);
+            }
+        }
+        // The report counts simultaneous active devices once. Union their active intervals.
+        let mut active = Vec::new();
+        for (_, events) in by_device {
+            let coverage = timeline::heartbeat_coverage(&events, start, end);
+            for segment in timeline::clip_to_heartbeat_coverage(
+                build_timeline(events, start, end, &NoClassification),
+                &coverage,
+            ) {
+                if !segment.is_idle {
+                    active.push((segment.start, segment.end));
+                }
+            }
+        }
+        active.sort_unstable();
+        let mut union: Vec<(OffsetDateTime, OffsetDateTime)> = Vec::new();
+        for (start, end) in active {
+            if let Some(last) = union.last_mut()
+                && start <= last.1
+            {
+                last.1 = last.1.max(end);
+            } else {
+                union.push((start, end));
+            }
+        }
+        for (start, end) in union {
+            for (index, day) in boundaries.windows(2).enumerate() {
+                let left = start.max(day[0]);
+                let right = end.min(day[1]);
+                if right > left {
+                    // Match JavaScript Date.parse, which truncates timestamps to milliseconds.
+                    let millis = |t: OffsetDateTime| t.unix_timestamp_nanos().div_euclid(1_000_000);
+                    totals[index] += (millis(right) - millis(left)) as u64;
+                }
+            }
+        }
+        Ok(totals)
+    }
+
     pub async fn analyze_user(
         &self,
         user_id: UserId,
@@ -633,6 +714,77 @@ mod tests {
 
     fn ts(sec: i64) -> OffsetDateTime {
         OffsetDateTime::from_unix_timestamp(sec).unwrap()
+    }
+
+    #[tokio::test]
+    async fn daily_work_matches_full_report_across_boundaries_and_devices() {
+        let a = DeviceId(Uuid::from_u128(1));
+        let b = DeviceId(Uuid::from_u128(2));
+        let event = |device_id, seconds, kind| TelemetryEvent {
+            device_id,
+            occurred_at: ts(seconds),
+            kind,
+        };
+        let focus = || TelemetryKind::WindowFocus {
+            observation: None,
+            embedding_gemma_2: Arc::default(),
+            app_id: "code".into(),
+            title: None,
+        };
+        let engine = AnalyticsEngine::with_defaults(Arc::new(StaticSource(vec![
+            event(a, 0, TelemetryKind::Heartbeat),
+            event(a, 0, focus()),
+            event(a, 40, TelemetryKind::IdleState { is_idle: true }),
+            event(b, 30, TelemetryKind::Heartbeat),
+            event(b, 30, focus()),
+            event(b, 75, TelemetryKind::IdleState { is_idle: true }),
+            event(a, 150, TelemetryKind::Heartbeat),
+            event(a, 150, TelemetryKind::IdleState { is_idle: false }),
+        ])));
+        let user = UserId(Uuid::new_v4());
+        let boundaries = [ts(0), ts(50), ts(120), ts(200)];
+        for excluded in [None, Some(HashSet::from([b]))] {
+            let result = engine
+                .daily_work(user, &boundaries, excluded.as_ref())
+                .await
+                .unwrap();
+            let report = engine
+                .analyze_user_filtered(
+                    user,
+                    boundaries[0],
+                    boundaries[3],
+                    ClassifierMode::Rules,
+                    excluded.as_ref(),
+                )
+                .await
+                .unwrap();
+            let expected: Vec<u64> = boundaries
+                .windows(2)
+                .map(|day| {
+                    report
+                        .intervals
+                        .iter()
+                        .filter(|i| !i.is_idle)
+                        .map(|i| {
+                            let start = i.start.max(day[0]);
+                            let end = i.end.min(day[1]);
+                            if end > start {
+                                (end - start).whole_milliseconds() as u64
+                            } else {
+                                0
+                            }
+                        })
+                        .sum()
+                })
+                .collect();
+            assert_eq!(result, expected);
+        }
+        assert!(
+            engine
+                .daily_work(user, &[ts(0), ts(0)], None)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

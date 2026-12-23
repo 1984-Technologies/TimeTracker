@@ -87,6 +87,25 @@ impl DashboardService {
         self
     }
 
+    pub async fn daily_work(
+        &self,
+        user_id: UserId,
+        boundaries: &[OffsetDateTime],
+        excluded: Option<&HashSet<DeviceId>>,
+    ) -> Result<Vec<u64>, BackendError> {
+        let engine = self
+            .analytics
+            .as_ref()
+            .ok_or_else(|| BackendError::Internal("analytics engine is not configured".into()))?;
+        engine
+            .daily_work(user_id, boundaries, excluded)
+            .await
+            .map_err(|err| match err {
+                AnalyticsError::InvalidRange(msg) => BackendError::Validation(msg),
+                AnalyticsError::Source(msg) => BackendError::Internal(msg),
+            })
+    }
+
     pub async fn user_analytics(
         &self,
         user_id: UserId,

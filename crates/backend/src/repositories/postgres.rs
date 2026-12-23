@@ -1,5 +1,7 @@
 use async_trait::async_trait;
+use futures_util::TryStreamExt;
 use sqlx::{PgPool, types::Json};
+use std::collections::HashSet;
 use time::OffsetDateTime;
 use timetracker_model::{DeviceId, Event, EventId, EventKind, ObservationKind, UserId};
 
@@ -566,6 +568,114 @@ impl crate::analytics::TelemetrySource for PostgresTelemetrySource {
         .await
         .map_err(|err| AnalyticsError::Source(err.to_string()))?;
         Ok(true)
+    }
+
+    async fn fetch_work_stream(
+        &self,
+        user_id: UserId,
+        start: OffsetDateTime,
+        end: OffsetDateTime,
+        excluded_devices: Option<&HashSet<DeviceId>>,
+    ) -> Result<Vec<crate::analytics::TelemetryEvent>, AnalyticsError> {
+        use crate::analytics::{InputBucket, TelemetryEvent, TelemetryKind};
+
+        let excluded: Vec<_> = excluded_devices
+            .into_iter()
+            .flatten()
+            .map(|device| device.0)
+            .collect();
+        // Preserve the full report's preceding-state window, but project only
+        // signals that affect session/idle state and heartbeat coverage.
+        let mut rows = sqlx::query_as::<_, (uuid::Uuid, OffsetDateTime, String)>(
+            r#"WITH candidates AS (
+                SELECT e.device_id, e.occurred_at, e.id, e.kind
+                FROM devices d
+                CROSS JOIN LATERAL (
+                    SELECT device_id, occurred_at, id, payload->'kind' AS kind
+                    FROM events
+                    WHERE user_id = $1 AND device_id = d.id AND occurred_at < $2
+                      AND NOT (payload->'kind' ?| ARRAY['AdapterStatus', 'Heartbeat', 'SensorHeartbeat'])
+                      AND NOT (payload->'kind'->'Observation' ? 'MouseKeyboardActivitySummary')
+                    ORDER BY occurred_at DESC, id DESC
+                    LIMIT 20
+                ) e
+                WHERE d.user_id = $1 AND NOT (d.id = ANY($5))
+                UNION ALL
+                SELECT device_id, occurred_at, id, payload->'kind' AS kind
+                FROM events
+                WHERE user_id = $1 AND occurred_at > $3 AND occurred_at <= $4
+                  AND NOT (device_id = ANY($5))
+                  AND (occurred_at >= $2 OR payload->'kind' ?| ARRAY['Heartbeat', 'SensorHeartbeat'])
+            ), signals AS (
+                SELECT device_id, occurred_at, id, CASE
+                    WHEN kind ?| ARRAY['Heartbeat', 'SensorHeartbeat'] THEN 'heartbeat'
+                    WHEN kind ? 'CollectorStopped'
+                      OR kind #>> '{Observation,SystemSleepChanged,sleeping}' = 'true' THEN 'stop'
+                    WHEN kind ? 'CollectorStarted'
+                      OR kind->'Observation' ?| ARRAY[
+                          'SystemSleepChanged', 'FocusedApplicationChanged',
+                          'ActiveBrowserTabChanged', 'ActiveBrowserTabTitleChanged', 'BrowserWindowFocusChanged'
+                      ] THEN 'start'
+                    WHEN kind #>> '{Observation,IdleChanged,idle}' = 'true' THEN 'idle'
+                    WHEN kind #>> '{Observation,IdleChanged,idle}' = 'false' THEN 'active'
+                    WHEN kind->'Observation' ? 'MouseKeyboardActivitySummary' THEN
+                        CASE
+                            WHEN (kind #>> '{Observation,MouseKeyboardActivitySummary,keypress_count}')::numeric > 0
+                              OR (kind #>> '{Observation,MouseKeyboardActivitySummary,mouse_click_count}')::numeric > 0
+                              OR (kind #>> '{Observation,MouseKeyboardActivitySummary,mouse_move_count}')::numeric > 0
+                              OR COALESCE(kind #> '{Observation,MouseKeyboardActivitySummary,kinematics}', 'null'::jsonb) <> 'null'::jsonb
+                            THEN 'input'
+                            WHEN occurred_at = $2 THEN 'empty_input'
+                        END
+                END AS signal
+                FROM candidates
+            )
+            SELECT device_id, occurred_at, signal FROM signals
+            WHERE signal IS NOT NULL
+            ORDER BY occurred_at, id"#,
+        )
+        .bind(user_id.0)
+        .bind(start)
+        .bind(start - crate::analytics::HEARTBEAT_TIMEOUT)
+        .bind(end)
+        .bind(&excluded)
+        .fetch(&self.0);
+
+        let mut events = Vec::new();
+        while let Some((device_id, occurred_at, signal)) = rows
+            .try_next()
+            .await
+            .map_err(|err| AnalyticsError::Source(err.to_string()))?
+        {
+            let kind = match signal.as_str() {
+                "heartbeat" => TelemetryKind::Heartbeat,
+                "start" | "stop" => TelemetryKind::SessionBoundary {
+                    active: signal == "start",
+                },
+                "active" | "idle" => TelemetryKind::IdleState {
+                    is_idle: signal == "idle",
+                },
+                "input" | "empty_input" => TelemetryKind::InputSummary(InputBucket {
+                    occurred_at,
+                    duration: std::time::Duration::ZERO,
+                    keypress_count: u64::from(signal == "input"),
+                    mouse_click_count: 0,
+                    mouse_move_count: 0,
+                    kinematics: None,
+                }),
+                _ => {
+                    return Err(AnalyticsError::Source(format!(
+                        "unknown work signal: {signal}"
+                    )));
+                }
+            };
+            events.push(TelemetryEvent {
+                device_id: DeviceId(device_id),
+                occurred_at,
+                kind,
+            });
+        }
+        Ok(events)
     }
 
     async fn fetch_stream(
