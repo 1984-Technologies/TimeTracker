@@ -1,6 +1,75 @@
 export interface UserSummary {
   id: string;
   name: string;
+  role?: string | null;
+}
+
+export interface TeamMemberOverview {
+  id: string;
+  name: string;
+  role: string | null;
+  is_online: boolean;
+  total_tracked_ms: number;
+  active_work_ms: number;
+  idle_time_ms: number;
+  deep_work_ms: number;
+  communication_ms: number;
+  distraction_ms: number;
+  uncategorized_ms: number;
+  context_switches: number;
+  median_focus_streak_ms: number;
+  longest_deep_work_streak_ms: number;
+  overall_human_confidence: number | null;
+  daily_work_ms: number[];
+}
+
+export interface RoleBenchmark {
+  role: string;
+  member_count: number;
+  active_member_count: number;
+  total_active_work_ms: number;
+  total_deep_work_ms: number;
+  total_communication_ms: number;
+  total_distraction_ms: number;
+  total_uncategorized_ms: number;
+  median_active_work_ms: number;
+  median_deep_work_ms: number;
+  median_deep_work_share: number;
+  median_focus_streak_ms: number;
+  median_switches_per_hour: number | null;
+  flagged_count: number;
+}
+
+export interface TeamSummaryMetrics {
+  total_members: number;
+  active_members: number;
+  online_members: number;
+  flagged_members: number;
+  total_tracked_ms: number;
+  total_active_work_ms: number;
+  total_idle_time_ms: number;
+  total_deep_work_ms: number;
+  total_communication_ms: number;
+  total_distraction_ms: number;
+  total_uncategorized_ms: number;
+  median_active_work_ms: number;
+  median_deep_work_share: number;
+  median_focus_streak_ms: number;
+  median_switches_per_hour: number | null;
+}
+
+export interface TeamOverviewReport {
+  start: string;
+  end: string;
+  members: TeamMemberOverview[];
+  roles: RoleBenchmark[];
+  team_median: RoleBenchmark | null;
+  summary: TeamSummaryMetrics;
+}
+
+export interface UserRoleBenchmark {
+  role: string | null;
+  benchmark: RoleBenchmark | null;
 }
 
 export type ObservationType =

@@ -35,6 +35,21 @@ pub struct AnalyticsEngine {
     detectors: Vec<Arc<dyn AuthenticityDetector>>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct UserAnalyticsSummary {
+    pub total_tracked_ms: u64,
+    pub active_work_ms: u64,
+    pub idle_time_ms: u64,
+    pub deep_work_ms: u64,
+    pub communication_ms: u64,
+    pub distraction_ms: u64,
+    pub uncategorized_ms: u64,
+    pub context_switches: u32,
+    pub median_focus_streak_ms: u64,
+    pub longest_deep_work_streak_ms: u64,
+    pub overall_human_confidence: Option<f64>,
+}
+
 type CachedEmbeddingPrediction = (Arc<[i16]>, Option<ActivityCategory>);
 
 #[derive(Default)]
@@ -206,6 +221,158 @@ impl AnalyticsEngine {
             }
         }
         Ok(totals)
+    }
+
+    pub async fn online_users(
+        &self,
+        since: OffsetDateTime,
+    ) -> Result<HashSet<UserId>, AnalyticsError> {
+        self.source.online_users(since).await
+    }
+
+    /// Lightweight summary-only computation for team overview and role benchmarks.
+    /// Produces the exact same scalar KPIs and `overall_human_confidence` as `analyze_user`
+    /// while skipping chart intervals, merged tracks, distributions, and input sample lists.
+    pub async fn summarize_user(
+        &self,
+        user_id: UserId,
+        start: OffsetDateTime,
+        end: OffsetDateTime,
+        mode: ClassifierMode,
+    ) -> Result<UserAnalyticsSummary, AnalyticsError> {
+        if start > end {
+            return Err(AnalyticsError::InvalidRange(
+                "start must be <= end".to_owned(),
+            ));
+        }
+
+        let effective_end = end.min(OffsetDateTime::now_utc());
+        if start >= effective_end {
+            return Ok(UserAnalyticsSummary::default());
+        }
+
+        let (events, corrections, app_rules_vec) = tokio::try_join!(
+            self.source.fetch_stream(user_id, start, effective_end),
+            self.source.tab_corrections(user_id),
+            self.source.app_rules(user_id),
+        )?;
+        let rules_classifier = Arc::clone(&self.classifier);
+        let detectors = self.detectors.clone();
+
+        tokio::task::spawn_blocking(move || {
+            let calibration = if corrections.is_empty() {
+                semantic::Calibration::default()
+            } else {
+                semantic::Calibration::from_corrections(corrections)
+            };
+            let app_rules: HashMap<_, _> = app_rules_vec.into_iter().collect();
+            let embedding_cache = EmbeddingPredictionCache::default();
+            let classifier = ReportClassifier {
+                mode,
+                rules: rules_classifier.as_ref(),
+                calibration: &calibration,
+                app_rules: &app_rules,
+                cache: &embedding_cache,
+            };
+
+            let mut by_device: BTreeMap<uuid::Uuid, Vec<TelemetryEvent>> = BTreeMap::new();
+            for event in events {
+                by_device.entry(event.device_id.0).or_default().push(event);
+            }
+
+            struct SummaryDeviceEntry {
+                active_ms: u64,
+                total_ms: u64,
+                device_id: DeviceId,
+                confidence: Option<f64>,
+                segments: Vec<ActivitySegment>,
+            }
+            let mut device_entries: Vec<SummaryDeviceEntry> = Vec::new();
+
+            for (device_uuid, dev_events) in by_device {
+                let device_id = DeviceId(device_uuid);
+                let has_input = dev_events.iter().any(|event| {
+                    matches!(
+                        &event.kind,
+                        TelemetryKind::InputSummary(bucket)
+                            if event.occurred_at >= start
+                                && event.occurred_at <= effective_end
+                                && !bucket.duration.is_zero()
+                    )
+                });
+                let dev_coverage = timeline::heartbeat_coverage(&dev_events, start, effective_end);
+                let dev_segments = timeline::clip_to_heartbeat_coverage(
+                    build_timeline(dev_events, start, effective_end, &classifier),
+                    &dev_coverage,
+                );
+                if dev_segments.is_empty() && !has_input {
+                    continue;
+                }
+
+                let dev_verdicts: Vec<DetectorVerdict> = detectors
+                    .iter()
+                    .filter_map(|detector| detector.evaluate(&dev_segments))
+                    .collect();
+                let dev_confidence = aggregate_confidence(&dev_verdicts);
+                let dev_intervals = activity_intervals_cached(
+                    &dev_segments,
+                    &calibration,
+                    &app_rules,
+                    &embedding_cache,
+                );
+                let tracks = merged_tracks::merge(&dev_intervals);
+                let stats_segments = apply_merged_classes(&dev_segments, &tracks);
+                let dev_summary = summarize_segments(&stats_segments, start);
+                let active_ms = duration_to_ms(dev_summary.active_work);
+                let total_ms = duration_to_ms(dev_summary.active_work + dev_summary.idle_time);
+                device_entries.push(SummaryDeviceEntry {
+                    active_ms,
+                    total_ms,
+                    device_id,
+                    confidence: dev_confidence,
+                    segments: stats_segments,
+                });
+            }
+
+            device_entries.sort_by(|a, b| {
+                b.active_ms
+                    .cmp(&a.active_ms)
+                    .then_with(|| b.total_ms.cmp(&a.total_ms))
+                    .then_with(|| a.device_id.0.cmp(&b.device_id.0))
+            });
+
+            let overall_human_confidence = device_entries
+                .iter()
+                .filter_map(|entry| entry.confidence)
+                .min_by(f64::total_cmp);
+
+            let device_segments: Vec<Vec<ActivitySegment>> = device_entries
+                .into_iter()
+                .map(|entry| entry.segments)
+                .collect();
+            let segment_slices: Vec<&[ActivitySegment]> =
+                device_segments.iter().map(Vec::as_slice).collect();
+            let (merged_segments, merged_sources) =
+                timeline::merge_device_timelines_with_sources(&segment_slices);
+            let summary =
+                summarize_segments_with_sources(&merged_segments, start, Some(&merged_sources));
+
+            UserAnalyticsSummary {
+                total_tracked_ms: duration_to_ms(summary.active_work + summary.idle_time),
+                active_work_ms: duration_to_ms(summary.active_work),
+                idle_time_ms: duration_to_ms(summary.idle_time),
+                deep_work_ms: duration_to_ms(summary.deep_work),
+                communication_ms: duration_to_ms(summary.communication),
+                distraction_ms: duration_to_ms(summary.distraction),
+                uncategorized_ms: duration_to_ms(summary.uncategorized),
+                context_switches: summary.context_switches,
+                median_focus_streak_ms: summary.median_focus_streak_ms,
+                longest_deep_work_streak_ms: duration_to_ms(summary.longest_deep_streak),
+                overall_human_confidence,
+            }
+        })
+        .await
+        .map_err(|err| AnalyticsError::Source(err.to_string()))
     }
 
     pub async fn analyze_user(
@@ -1463,5 +1630,96 @@ mod tests {
         );
         assert_eq!(report.overall_human_confidence, Some(bot_conf));
         assert!(!report.verdicts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn summarize_user_matches_full_analyze_user_exactly() {
+        let dev_a = DeviceId(Uuid::from_u128(301));
+        let dev_b = DeviceId(Uuid::from_u128(302));
+        let mut events = vec![
+            TelemetryEvent {
+                device_id: dev_a,
+                occurred_at: ts(0),
+                kind: TelemetryKind::Heartbeat,
+            },
+            TelemetryEvent {
+                device_id: dev_a,
+                occurred_at: ts(0),
+                kind: TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Default::default(),
+                    app_id: "jetbrains-rustrover".to_owned(),
+                    title: Some("TimeTracker – mod.rs".to_owned()),
+                },
+            },
+            TelemetryEvent {
+                device_id: dev_b,
+                occurred_at: ts(0),
+                kind: TelemetryKind::Heartbeat,
+            },
+            TelemetryEvent {
+                device_id: dev_b,
+                occurred_at: ts(0),
+                kind: TelemetryKind::WindowFocus {
+                    observation: None,
+                    embedding_gemma_2: Default::default(),
+                    app_id: "code".to_owned(),
+                    title: Some("TimeTracker – main.rs".to_owned()),
+                },
+            },
+        ];
+        for t in (60..=420).step_by(60) {
+            events.push(TelemetryEvent {
+                device_id: dev_a,
+                occurred_at: ts(t),
+                kind: TelemetryKind::Heartbeat,
+            });
+            events.push(TelemetryEvent {
+                device_id: dev_b,
+                occurred_at: ts(t),
+                kind: TelemetryKind::Heartbeat,
+            });
+        }
+        for t in (60..=360).step_by(60) {
+            events.push(TelemetryEvent {
+                device_id: dev_b,
+                occurred_at: ts(t),
+                kind: TelemetryKind::InputSummary(InputBucket {
+                    occurred_at: ts(t),
+                    duration: Duration::from_secs(10),
+                    keypress_count: 0,
+                    mouse_click_count: 0,
+                    mouse_move_count: 5,
+                    kinematics: None,
+                }),
+            });
+        }
+        let user = UserId(Uuid::new_v4());
+        let engine = AnalyticsEngine::with_defaults(Arc::new(StaticSource(events)));
+        let full = engine
+            .analyze_user(user, ts(0), ts(420), ClassifierMode::Rules)
+            .await
+            .unwrap();
+        let summary = engine
+            .summarize_user(user, ts(0), ts(420), ClassifierMode::Rules)
+            .await
+            .unwrap();
+        assert_eq!(summary.total_tracked_ms, full.total_tracked_ms);
+        assert_eq!(summary.active_work_ms, full.active_work_ms);
+        assert_eq!(summary.idle_time_ms, full.idle_time_ms);
+        assert_eq!(summary.deep_work_ms, full.deep_work_ms);
+        assert_eq!(summary.communication_ms, full.communication_ms);
+        assert_eq!(summary.distraction_ms, full.distraction_ms);
+        assert_eq!(summary.uncategorized_ms, full.uncategorized_ms);
+        assert_eq!(summary.context_switches, full.context_switches);
+        assert_eq!(summary.median_focus_streak_ms, full.median_focus_streak_ms);
+        assert_eq!(
+            summary.longest_deep_work_streak_ms,
+            full.longest_deep_work_streak_ms
+        );
+        assert_eq!(
+            summary.overall_human_confidence,
+            full.overall_human_confidence
+        );
     }
 }

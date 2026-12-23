@@ -1,12 +1,14 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::analytics::{
-    ActivityLabel, AnalyticsEngine, AnalyticsError, AnalyticsReport, ClassifierMode, TabObservation,
+    ActivityLabel, AnalyticsEngine, AnalyticsError, AnalyticsReport, ClassifierMode,
+    HEARTBEAT_TIMEOUT, TabObservation, UserAnalyticsSummary,
 };
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use timetracker_model::{AdapterStatus, DeviceId, EventId, ObservationType, UserId};
+use tokio::{sync::Semaphore, task::JoinSet};
 
 use crate::{
     BackendError,
@@ -14,6 +16,31 @@ use crate::{
 };
 
 pub const PRECEDING_ACTIONS_LIMIT: u32 = 10;
+pub const MAX_ROLE_LENGTH: usize = 64;
+const FLAGGED_CONFIDENCE_THRESHOLD: f64 = 0.8;
+const MIN_SWITCH_RATE_ACTIVE_MS: u64 = 180_000;
+const TEAM_QUERY_CONCURRENCY: usize = 6;
+
+pub fn normalize_role(raw: Option<&str>) -> Result<Option<String>, BackendError> {
+    let Some(value) = raw else {
+        return Ok(None);
+    };
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > MAX_ROLE_LENGTH {
+        return Err(BackendError::Validation(format!(
+            "role must be at most {MAX_ROLE_LENGTH} characters"
+        )));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(BackendError::Validation(
+            "role must not contain control characters".into(),
+        ));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TimeRange {
@@ -34,6 +61,194 @@ impl TimeRange {
 pub struct UserSummary {
     pub id: UserId,
     pub name: String,
+    #[serde(default)]
+    pub role: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TeamMemberOverview {
+    pub id: UserId,
+    pub name: String,
+    pub role: Option<String>,
+    pub is_online: bool,
+    pub total_tracked_ms: u64,
+    pub active_work_ms: u64,
+    pub idle_time_ms: u64,
+    pub deep_work_ms: u64,
+    pub communication_ms: u64,
+    pub distraction_ms: u64,
+    pub uncategorized_ms: u64,
+    pub context_switches: u32,
+    pub median_focus_streak_ms: u64,
+    pub longest_deep_work_streak_ms: u64,
+    pub overall_human_confidence: Option<f64>,
+    pub daily_work_ms: Vec<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RoleBenchmark {
+    pub role: String,
+    pub member_count: u32,
+    pub active_member_count: u32,
+    pub total_active_work_ms: u64,
+    pub total_deep_work_ms: u64,
+    pub total_communication_ms: u64,
+    pub total_distraction_ms: u64,
+    pub total_uncategorized_ms: u64,
+    pub median_active_work_ms: u64,
+    pub median_deep_work_ms: u64,
+    pub median_deep_work_share: f64,
+    pub median_focus_streak_ms: u64,
+    pub median_switches_per_hour: Option<f64>,
+    pub flagged_count: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TeamSummaryMetrics {
+    pub total_members: u32,
+    pub active_members: u32,
+    pub online_members: u32,
+    pub flagged_members: u32,
+    pub total_tracked_ms: u64,
+    pub total_active_work_ms: u64,
+    pub total_idle_time_ms: u64,
+    pub total_deep_work_ms: u64,
+    pub total_communication_ms: u64,
+    pub total_distraction_ms: u64,
+    pub total_uncategorized_ms: u64,
+    pub median_active_work_ms: u64,
+    pub median_deep_work_share: f64,
+    pub median_focus_streak_ms: u64,
+    pub median_switches_per_hour: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TeamOverviewReport {
+    #[serde(with = "time::serde::rfc3339")]
+    pub start: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub end: OffsetDateTime,
+    pub members: Vec<TeamMemberOverview>,
+    pub roles: Vec<RoleBenchmark>,
+    pub team_median: Option<RoleBenchmark>,
+    pub summary: TeamSummaryMetrics,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UserRoleBenchmark {
+    pub role: Option<String>,
+    pub benchmark: Option<RoleBenchmark>,
+}
+
+fn median_u64(values: &mut [u64]) -> u64 {
+    if values.is_empty() {
+        return 0;
+    }
+    values.sort_unstable();
+    let mid = values.len() / 2;
+    if values.len().is_multiple_of(2) {
+        (values[mid - 1].saturating_add(values[mid])) / 2
+    } else {
+        values[mid]
+    }
+}
+
+fn median_f64(values: &mut [f64]) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_by(f64::total_cmp);
+    let mid = values.len() / 2;
+    if values.len().is_multiple_of(2) {
+        Some((values[mid - 1] + values[mid]) / 2.0)
+    } else {
+        Some(values[mid])
+    }
+}
+
+fn is_flagged(confidence: Option<f64>) -> bool {
+    confidence.is_some_and(|value| value < FLAGGED_CONFIDENCE_THRESHOLD)
+}
+
+pub(crate) fn build_role_benchmark(role: String, members: &[&TeamMemberOverview]) -> RoleBenchmark {
+    let total_active_work_ms = members.iter().map(|m| m.active_work_ms).sum();
+    let total_deep_work_ms = members.iter().map(|m| m.deep_work_ms).sum();
+    let total_communication_ms = members.iter().map(|m| m.communication_ms).sum();
+    let total_distraction_ms = members.iter().map(|m| m.distraction_ms).sum();
+    let total_uncategorized_ms = members.iter().map(|m| m.uncategorized_ms).sum();
+    let flagged_count = members
+        .iter()
+        .filter(|m| is_flagged(m.overall_human_confidence))
+        .count() as u32;
+
+    let active: Vec<&TeamMemberOverview> = members
+        .iter()
+        .copied()
+        .filter(|m| m.active_work_ms > 0)
+        .collect();
+
+    let mut active_ms: Vec<u64> = active.iter().map(|m| m.active_work_ms).collect();
+    let mut deep_ms: Vec<u64> = active.iter().map(|m| m.deep_work_ms).collect();
+    let mut shares: Vec<f64> = active
+        .iter()
+        .map(|m| m.deep_work_ms as f64 / m.active_work_ms as f64)
+        .collect();
+    let mut streaks: Vec<u64> = active.iter().map(|m| m.median_focus_streak_ms).collect();
+    let mut switch_rates: Vec<f64> = active
+        .iter()
+        .filter(|m| m.active_work_ms >= MIN_SWITCH_RATE_ACTIVE_MS)
+        .map(|m| f64::from(m.context_switches) / (m.active_work_ms as f64 / 3_600_000.0))
+        .collect();
+
+    RoleBenchmark {
+        role,
+        member_count: members.len() as u32,
+        active_member_count: active.len() as u32,
+        total_active_work_ms,
+        total_deep_work_ms,
+        total_communication_ms,
+        total_distraction_ms,
+        total_uncategorized_ms,
+        median_active_work_ms: median_u64(&mut active_ms),
+        median_deep_work_ms: median_u64(&mut deep_ms),
+        median_deep_work_share: median_f64(&mut shares).unwrap_or(0.0),
+        median_focus_streak_ms: median_u64(&mut streaks),
+        median_switches_per_hour: median_f64(&mut switch_rates),
+        flagged_count,
+    }
+}
+
+fn member_from_summary(
+    user: UserSummary,
+    is_online: bool,
+    summary: UserAnalyticsSummary,
+    daily_work_ms: Vec<u64>,
+) -> TeamMemberOverview {
+    TeamMemberOverview {
+        id: user.id,
+        name: user.name,
+        role: user.role,
+        is_online,
+        total_tracked_ms: summary.total_tracked_ms,
+        active_work_ms: summary.active_work_ms,
+        idle_time_ms: summary.idle_time_ms,
+        deep_work_ms: summary.deep_work_ms,
+        communication_ms: summary.communication_ms,
+        distraction_ms: summary.distraction_ms,
+        uncategorized_ms: summary.uncategorized_ms,
+        context_switches: summary.context_switches,
+        median_focus_streak_ms: summary.median_focus_streak_ms,
+        longest_deep_work_streak_ms: summary.longest_deep_work_streak_ms,
+        overall_human_confidence: summary.overall_human_confidence,
+        daily_work_ms,
+    }
+}
+
+fn map_analytics_err(err: AnalyticsError) -> BackendError {
+    match err {
+        AnalyticsError::InvalidRange(msg) => BackendError::Validation(msg),
+        AnalyticsError::Source(msg) => BackendError::Internal(msg),
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -190,6 +405,225 @@ impl DashboardService {
 
     pub async fn list_users(&self) -> Result<Vec<UserSummary>, BackendError> {
         self._users.list_users().await
+    }
+
+    pub async fn update_user_role(
+        &self,
+        user_id: UserId,
+        raw_role: Option<&str>,
+    ) -> Result<UserSummary, BackendError> {
+        let role = normalize_role(raw_role)?;
+        self._users
+            .update_user_role(user_id, role.as_deref())
+            .await?
+            .ok_or_else(|| BackendError::NotFound("User not found".into()))
+    }
+
+    pub async fn team_overview(
+        &self,
+        range: TimeRange,
+        boundaries: Option<&[OffsetDateTime]>,
+        mode: ClassifierMode,
+    ) -> Result<TeamOverviewReport, BackendError> {
+        range.validate()?;
+        let engine = self
+            .analytics
+            .as_ref()
+            .ok_or_else(|| BackendError::Internal("analytics engine is not configured".into()))?;
+        let online_since = OffsetDateTime::now_utc() - HEARTBEAT_TIMEOUT;
+        let (users, online_ids) = tokio::try_join!(self._users.list_users(), async {
+            engine
+                .online_users(online_since)
+                .await
+                .map_err(map_analytics_err)
+        },)?;
+
+        let semaphore = Arc::new(Semaphore::new(TEAM_QUERY_CONCURRENCY));
+        let owned_boundaries = boundaries.map(|slice| slice.to_vec());
+        let mut tasks = JoinSet::new();
+
+        for user in users {
+            let permit_sem = Arc::clone(&semaphore);
+            let engine = Arc::clone(engine);
+            let is_online = online_ids.contains(&user.id);
+            let user_boundaries = owned_boundaries.clone();
+            tasks.spawn(async move {
+                let _permit = permit_sem
+                    .acquire_owned()
+                    .await
+                    .map_err(|err| BackendError::Internal(err.to_string()))?;
+                let summary_fut = engine.summarize_user(user.id, range.start, range.end, mode);
+                let daily_fut = async {
+                    match user_boundaries.as_deref() {
+                        Some(bounds) => engine.daily_work(user.id, bounds, None).await,
+                        None => Ok(Vec::new()),
+                    }
+                };
+                let (summary, daily_work_ms) =
+                    tokio::try_join!(summary_fut, daily_fut).map_err(map_analytics_err)?;
+                Ok::<TeamMemberOverview, BackendError>(member_from_summary(
+                    user,
+                    is_online,
+                    summary,
+                    daily_work_ms,
+                ))
+            });
+        }
+
+        let mut members = Vec::with_capacity(tasks.len());
+        while let Some(result) = tasks.join_next().await {
+            let member = result.map_err(|err| BackendError::Internal(err.to_string()))??;
+            members.push(member);
+        }
+
+        members.sort_by(|a, b| {
+            b.active_work_ms
+                .cmp(&a.active_work_ms)
+                .then_with(|| {
+                    a.name
+                        .to_ascii_lowercase()
+                        .cmp(&b.name.to_ascii_lowercase())
+                })
+                .then_with(|| a.id.0.cmp(&b.id.0))
+        });
+
+        let mut role_groups: HashMap<String, (String, Vec<&TeamMemberOverview>)> = HashMap::new();
+        for member in &members {
+            if let Some(role) = member.role.as_deref() {
+                let key = role.to_ascii_lowercase();
+                role_groups
+                    .entry(key)
+                    .or_insert_with(|| (role.to_owned(), Vec::new()))
+                    .1
+                    .push(member);
+            }
+        }
+        let mut roles: Vec<RoleBenchmark> = role_groups
+            .into_values()
+            .map(|(display, group)| build_role_benchmark(display, &group))
+            .collect();
+        roles.sort_by(|a, b| {
+            b.total_active_work_ms
+                .cmp(&a.total_active_work_ms)
+                .then_with(|| {
+                    a.role
+                        .to_ascii_lowercase()
+                        .cmp(&b.role.to_ascii_lowercase())
+                })
+        });
+
+        let all_refs: Vec<&TeamMemberOverview> = members.iter().collect();
+        let team_bench = build_role_benchmark("Team median".to_owned(), &all_refs);
+        let online_members = members.iter().filter(|m| m.is_online).count() as u32;
+        let total_tracked_ms = members.iter().map(|m| m.total_tracked_ms).sum();
+        let total_idle_time_ms = members.iter().map(|m| m.idle_time_ms).sum();
+
+        let summary = TeamSummaryMetrics {
+            total_members: members.len() as u32,
+            active_members: team_bench.active_member_count,
+            online_members,
+            flagged_members: team_bench.flagged_count,
+            total_tracked_ms,
+            total_active_work_ms: team_bench.total_active_work_ms,
+            total_idle_time_ms,
+            total_deep_work_ms: team_bench.total_deep_work_ms,
+            total_communication_ms: team_bench.total_communication_ms,
+            total_distraction_ms: team_bench.total_distraction_ms,
+            total_uncategorized_ms: team_bench.total_uncategorized_ms,
+            median_active_work_ms: team_bench.median_active_work_ms,
+            median_deep_work_share: team_bench.median_deep_work_share,
+            median_focus_streak_ms: team_bench.median_focus_streak_ms,
+            median_switches_per_hour: team_bench.median_switches_per_hour,
+        };
+        let team_median =
+            (roles.len() >= 2 && team_bench.active_member_count > 0).then_some(team_bench);
+
+        Ok(TeamOverviewReport {
+            start: range.start,
+            end: range.end,
+            members,
+            roles,
+            team_median,
+            summary,
+        })
+    }
+
+    pub async fn user_role_benchmark(
+        &self,
+        user_id: UserId,
+        range: TimeRange,
+        mode: ClassifierMode,
+    ) -> Result<UserRoleBenchmark, BackendError> {
+        range.validate()?;
+        let user = self
+            ._users
+            .find_user(user_id)
+            .await?
+            .ok_or_else(|| BackendError::NotFound("User not found".into()))?;
+        let Some(role) = user.role else {
+            return Ok(UserRoleBenchmark {
+                role: None,
+                benchmark: None,
+            });
+        };
+        let role_key = role.to_ascii_lowercase();
+        let peers: Vec<UserSummary> = self
+            ._users
+            .list_users()
+            .await?
+            .into_iter()
+            .filter(|candidate| {
+                candidate
+                    .role
+                    .as_deref()
+                    .is_some_and(|r| r.to_ascii_lowercase() == role_key)
+            })
+            .collect();
+        if peers.len() < 2 {
+            return Ok(UserRoleBenchmark {
+                role: Some(role),
+                benchmark: None,
+            });
+        }
+
+        let engine = self
+            .analytics
+            .as_ref()
+            .ok_or_else(|| BackendError::Internal("analytics engine is not configured".into()))?;
+        let semaphore = Arc::new(Semaphore::new(TEAM_QUERY_CONCURRENCY));
+        let mut tasks = JoinSet::new();
+        for peer in peers {
+            let permit_sem = Arc::clone(&semaphore);
+            let engine = Arc::clone(engine);
+            tasks.spawn(async move {
+                let _permit = permit_sem
+                    .acquire_owned()
+                    .await
+                    .map_err(|err| BackendError::Internal(err.to_string()))?;
+                let summary = engine
+                    .summarize_user(peer.id, range.start, range.end, mode)
+                    .await
+                    .map_err(map_analytics_err)?;
+                Ok::<TeamMemberOverview, BackendError>(member_from_summary(
+                    peer,
+                    false,
+                    summary,
+                    Vec::new(),
+                ))
+            });
+        }
+
+        let mut peer_members = Vec::with_capacity(tasks.len());
+        while let Some(result) = tasks.join_next().await {
+            let member = result.map_err(|err| BackendError::Internal(err.to_string()))??;
+            peer_members.push(member);
+        }
+        let refs: Vec<&TeamMemberOverview> = peer_members.iter().collect();
+        let benchmark = build_role_benchmark(role.clone(), &refs);
+        Ok(UserRoleBenchmark {
+            role: Some(role),
+            benchmark: (benchmark.active_member_count >= 2).then_some(benchmark),
+        })
     }
 
     pub async fn user_actions(
@@ -522,5 +956,55 @@ mod tests {
             assert!(past_end.is_empty());
             assert_eq!(total as usize, full.len());
         }
+    }
+
+    #[test]
+    fn normalize_role_trims_validates_and_clears() {
+        assert_eq!(normalize_role(None).unwrap(), None);
+        assert_eq!(normalize_role(Some("   ")).unwrap(), None);
+        assert_eq!(
+            normalize_role(Some("  Backend  ")).unwrap(),
+            Some("Backend".to_owned())
+        );
+        let too_long = "a".repeat(MAX_ROLE_LENGTH + 1);
+        assert!(normalize_role(Some(&too_long)).is_err());
+        assert!(normalize_role(Some("Backend\nAdmin")).is_err());
+    }
+
+    #[test]
+    fn build_role_benchmark_computes_medians_and_flagged_count() {
+        let mk =
+            |name: &str, active: u64, deep: u64, streak: u64, switches: u32, conf: Option<f64>| {
+                TeamMemberOverview {
+                    id: UserId(Uuid::new_v4()),
+                    name: name.to_owned(),
+                    role: Some("Backend".to_owned()),
+                    is_online: false,
+                    total_tracked_ms: active,
+                    active_work_ms: active,
+                    idle_time_ms: 0,
+                    deep_work_ms: deep,
+                    communication_ms: 0,
+                    distraction_ms: 0,
+                    uncategorized_ms: active.saturating_sub(deep),
+                    context_switches: switches,
+                    median_focus_streak_ms: streak,
+                    longest_deep_work_streak_ms: streak,
+                    overall_human_confidence: conf,
+                    daily_work_ms: vec![],
+                }
+            };
+        let a = mk("Alice", 3_600_000, 2_700_000, 600_000, 10, Some(0.95));
+        let b = mk("Bob", 7_200_000, 3_600_000, 1_200_000, 40, Some(0.45));
+        let inactive = mk("Carol", 0, 0, 0, 0, None);
+        let bench = build_role_benchmark("Backend".to_owned(), &[&a, &b, &inactive]);
+        assert_eq!(bench.member_count, 3);
+        assert_eq!(bench.active_member_count, 2);
+        assert_eq!(bench.median_active_work_ms, 5_400_000);
+        assert_eq!(bench.median_deep_work_ms, 3_150_000);
+        assert!((bench.median_deep_work_share - 0.625).abs() < 1e-9);
+        assert_eq!(bench.median_focus_streak_ms, 900_000);
+        assert!((bench.median_switches_per_hour.unwrap() - 15.0).abs() < 1e-9);
+        assert_eq!(bench.flagged_count, 1);
     }
 }

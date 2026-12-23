@@ -45,6 +45,16 @@ pub trait UserRepository: Send + Sync {
     async fn list_users(&self) -> Result<Vec<UserSummary>, BackendError>;
 
     async fn find_user(&self, user_id: UserId) -> Result<Option<UserSummary>, BackendError>;
+
+    async fn update_user_role(
+        &self,
+        _user_id: UserId,
+        _role: Option<&str>,
+    ) -> Result<Option<UserSummary>, BackendError> {
+        Err(BackendError::Internal(
+            "role updates are unavailable".into(),
+        ))
+    }
 }
 
 #[async_trait]

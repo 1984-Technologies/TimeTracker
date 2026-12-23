@@ -193,8 +193,8 @@ impl UserRepository for PostgresUserRepository {
             ));
         }
         let id = uuid::Uuid::new_v4();
-        let (id, name) = sqlx::query_as::<_, (uuid::Uuid, String)>(
-            "INSERT INTO users (id, name) VALUES ($1, $2) RETURNING id, name",
+        let (id, name, role) = sqlx::query_as::<_, (uuid::Uuid, String, Option<String>)>(
+            "INSERT INTO users (id, name) VALUES ($1, $2) RETURNING id, name, role",
         )
         .bind(id)
         .bind(name)
@@ -203,34 +203,56 @@ impl UserRepository for PostgresUserRepository {
         Ok(UserSummary {
             id: UserId(id),
             name,
+            role,
         })
     }
 
     async fn list_users(&self) -> Result<Vec<UserSummary>, BackendError> {
-        Ok(sqlx::query_as::<_, (uuid::Uuid, String)>(
-            "SELECT id, name FROM users ORDER BY name, id",
+        Ok(sqlx::query_as::<_, (uuid::Uuid, String, Option<String>)>(
+            "SELECT id, name, role FROM users ORDER BY name, id",
         )
         .fetch_all(&self.0)
         .await?
         .into_iter()
-        .map(|(id, name)| UserSummary {
+        .map(|(id, name, role)| UserSummary {
             id: UserId(id),
             name,
+            role,
         })
         .collect())
     }
 
     async fn find_user(&self, user_id: UserId) -> Result<Option<UserSummary>, BackendError> {
-        Ok(
-            sqlx::query_as::<_, (uuid::Uuid, String)>("SELECT id, name FROM users WHERE id = $1")
-                .bind(user_id.0)
-                .fetch_optional(&self.0)
-                .await?
-                .map(|(id, name)| UserSummary {
-                    id: UserId(id),
-                    name,
-                }),
+        Ok(sqlx::query_as::<_, (uuid::Uuid, String, Option<String>)>(
+            "SELECT id, name, role FROM users WHERE id = $1",
         )
+        .bind(user_id.0)
+        .fetch_optional(&self.0)
+        .await?
+        .map(|(id, name, role)| UserSummary {
+            id: UserId(id),
+            name,
+            role,
+        }))
+    }
+
+    async fn update_user_role(
+        &self,
+        user_id: UserId,
+        role: Option<&str>,
+    ) -> Result<Option<UserSummary>, BackendError> {
+        Ok(sqlx::query_as::<_, (uuid::Uuid, String, Option<String>)>(
+            "UPDATE users SET role = $2 WHERE id = $1 RETURNING id, name, role",
+        )
+        .bind(user_id.0)
+        .bind(role)
+        .fetch_optional(&self.0)
+        .await?
+        .map(|(id, name, role)| UserSummary {
+            id: UserId(id),
+            name,
+            role,
+        }))
     }
 }
 
@@ -768,6 +790,26 @@ impl crate::analytics::TelemetrySource for PostgresTelemetrySource {
             });
         }
         Ok(events)
+    }
+
+    async fn online_users(&self, since: OffsetDateTime) -> Result<HashSet<UserId>, AnalyticsError> {
+        let ids: Vec<uuid::Uuid> = sqlx::query_scalar(
+            "SELECT u.id \
+             FROM users u \
+             WHERE EXISTS ( \
+                 SELECT 1 \
+                 FROM events e \
+                 WHERE e.user_id = u.id \
+                   AND e.occurred_at >= $1 \
+                   AND e.work_signal = 'heartbeat' \
+                 LIMIT 1 \
+             )",
+        )
+        .bind(since)
+        .fetch_all(&self.0)
+        .await
+        .map_err(|err| AnalyticsError::Source(err.to_string()))?;
+        Ok(ids.into_iter().map(UserId).collect())
     }
 
     async fn fetch_stream(

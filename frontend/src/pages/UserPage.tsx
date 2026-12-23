@@ -6,14 +6,26 @@ import {
 } from "lucide-react";
 import { lazy, Suspense, useMemo, useState, type FormEvent } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { getDailyWork, getUserActions, getUserAnalytics, getUsers, setAppRule, setTabCorrection } from "../api";
+import {
+  getDailyWork,
+  getUserActions,
+  getUserAnalytics,
+  getUserRoleBenchmark,
+  getUsers,
+  setAppRule,
+  setTabCorrection,
+  updateUserRole,
+} from "../api";
 import { HEARTBEAT_TIMEOUT_MS, sortActionsNewestFirst } from "../analytics";
+import { readClassifierPreference, saveClassifierPreference } from "../classifierPreference";
 import { ActivityTimeline } from "../components/ActivityTimeline";
 import { AnalyticsConfidence, AnalyticsOverview, AnalyticsSummary } from "../components/AnalyticsOverview";
 import { DailyWorkChart } from "../components/DailyWorkChart";
 import { ErrorState, LoadingState } from "../components/Feedback";
+import { RoleBadge } from "../components/RoleBadge";
 import { SensorStatusGrid } from "../components/SensorStatusGrid";
 import { toDateTimeLocal } from "../lib";
+import { normalizeRoleKey } from "../roles";
 import type { ClassifierMode } from "../types";
 import { DEFAULT_DAY_BOUNDARY, recentWorkDays, workDayOnDate, type WorkDay } from "../workDays";
 
@@ -34,17 +46,33 @@ export function UserPage() {
   const { userId = "" } = useParams();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
-  const classifier: ClassifierMode = searchParams.get("classifier") === "rules" ? "rules" : "embeddings";
+  const classifier: ClassifierMode = readClassifierPreference(searchParams);
   const requestedBoundary = searchParams.get("dayStart");
   const boundary = requestedBoundary && /^([01]\d|2[0-3]):[0-5]\d$/.test(requestedBoundary)
     ? requestedBoundary : DEFAULT_DAY_BOUNDARY;
   const workDays = recentWorkDays(new Date(), boundary);
   const currentDay = workDays[workDays.length - 1];
-  const [draftRange, setDraftRange] = useState(() => dayRange(currentDay));
-  const [range, setRange] = useState(() => dayRange(currentDay));
-  const [dayFocus, setDayFocus] = useState<{ start: number; revision: number } | null>(() => ({
-    start: currentDay.start, revision: 1,
-  }));
+  const initialRange = (() => {
+    const startParam = searchParams.get("start");
+    const endParam = searchParams.get("end");
+    const startMs = startParam ? Date.parse(startParam) : Number.NaN;
+    const endMs = endParam ? Date.parse(endParam) : Number.NaN;
+    if (Number.isFinite(startMs) && Number.isFinite(endMs) && startMs <= endMs) {
+      return {
+        custom: true,
+        range: {
+          start: toDateTimeLocal(new Date(startMs)),
+          end: toDateTimeLocal(new Date(endMs)),
+        },
+      };
+    }
+    return { custom: false, range: dayRange(currentDay) };
+  })();
+  const [draftRange, setDraftRange] = useState(() => initialRange.range);
+  const [range, setRange] = useState(() => initialRange.range);
+  const [dayFocus, setDayFocus] = useState<{ start: number; revision: number } | null>(() =>
+    initialRange.custom ? null : { start: currentDay.start, revision: 1 },
+  );
   const dayBoundaries = [...workDays.map((day) => day.start), currentDay.end];
   const [excludedDevices, setExcludedDevices] = useState<Set<string>>(() => new Set());
   const appliedRange = useMemo(
@@ -100,6 +128,23 @@ export function UserPage() {
   });
 
   const user = users.data?.find((candidate) => candidate.id === userId);
+  const roleSuggestions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const candidate of users.data ?? []) {
+      const trimmed = candidate.role?.trim();
+      if (trimmed) {
+        const key = normalizeRoleKey(trimmed);
+        if (!map.has(key)) map.set(key, trimmed);
+      }
+    }
+    return [...map.values()].sort((a, b) => a.localeCompare(b));
+  }, [users.data]);
+
+  const roleBenchmark = useQuery({
+    queryKey: ["role-benchmark", userId, appliedRange.start, appliedRange.end, classifier],
+    queryFn: ({ signal }) => getUserRoleBenchmark(userId, appliedRange, classifier, signal),
+    enabled: Boolean(userId && user?.role),
+  });
   const orderedActions = useMemo(
     () => sortActionsNewestFirst(actions.data ?? []),
     [actions.data],
@@ -150,9 +195,26 @@ export function UserPage() {
         <div className="w-full">
           <div>
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-              <h1 className="text-3xl font-semibold tracking-[-0.04em] sm:text-4xl">
-                {users.isPending ? "Loading user…" : user?.name ?? "Unknown user"}
-              </h1>
+              <div className="flex flex-wrap items-center gap-3">
+                <h1 className="text-3xl font-semibold tracking-[-0.04em] sm:text-4xl">
+                  {users.isPending ? "Loading user…" : user?.name ?? "Unknown user"}
+                </h1>
+                {user && (
+                  <RoleBadge
+                    role={user.role}
+                    suggestions={roleSuggestions}
+                    editable
+                    onSave={async (nextRole) => {
+                      await updateUserRole(userId, nextRole);
+                      await Promise.all([
+                        queryClient.invalidateQueries({ queryKey: ["users"] }),
+                        queryClient.invalidateQueries({ queryKey: ["team-overview"] }),
+                        queryClient.invalidateQueries({ queryKey: ["role-benchmark", userId] }),
+                      ]);
+                    }}
+                  />
+                )}
+              </div>
               {analytics.isSuccess && <AnalyticsConfidence report={analytics.data} />}
             </div>
             <p className="mt-2 font-mono text-xs text-slate-400">{userId}</p>
@@ -240,7 +302,12 @@ export function UserPage() {
         </form>
       </div>
 
-      {analytics.isSuccess && <AnalyticsSummary report={analytics.data} />}
+      {analytics.isSuccess && (
+        <AnalyticsSummary
+          report={analytics.data}
+          roleBenchmark={roleBenchmark.data?.benchmark ?? null}
+        />
+      )}
 
       <DailyWorkChart
         days={workDays.map((day, index) => ({ ...day, workMs: history.data?.[index] ?? 0 }))}
@@ -279,7 +346,9 @@ export function UserPage() {
             Activity classifier
             <select value={classifier} className="rounded-md border border-slate-300 bg-white px-2 py-1"
               onChange={(event) => {
-                const value = event.currentTarget.value;
+                const value: ClassifierMode =
+                  event.currentTarget.value === "rules" ? "rules" : "embeddings";
+                saveClassifierPreference(value);
                 setSearchParams((previous) => {
                   const next = new URLSearchParams(previous);
                   if (value === "rules") next.set("classifier", "rules");

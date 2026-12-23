@@ -68,6 +68,13 @@ pub trait TelemetrySource: Send + Sync {
             "Tab corrections are unavailable".into(),
         ))
     }
+
+    async fn online_users(
+        &self,
+        _since: OffsetDateTime,
+    ) -> Result<HashSet<UserId>, AnalyticsError> {
+        Ok(HashSet::new())
+    }
 }
 
 /// Порт категоризации рабочего контекста.

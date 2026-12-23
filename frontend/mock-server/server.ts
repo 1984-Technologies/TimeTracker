@@ -10,9 +10,9 @@ import type {
 const port = Number(process.env.MOCK_PORT ?? 8239);
 
 const users: UserSummary[] = [
-  { id: "0b8dc9ef-6064-4b8e-af41-56a00b6a1d16", name: "Alex Morgan" },
-  { id: "ed7f2f28-c6d1-428f-a97b-b99361b91474", name: "Sam Rivera" },
-  { id: "de63e850-9bf5-4b6a-9d66-95cc667355d4", name: "Jordan Lee" },
+  { id: "0b8dc9ef-6064-4b8e-af41-56a00b6a1d16", name: "Alex Morgan", role: "Frontend" },
+  { id: "ed7f2f28-c6d1-428f-a97b-b99361b91474", name: "Sam Rivera", role: "Backend" },
+  { id: "de63e850-9bf5-4b6a-9d66-95cc667355d4", name: "Jordan Lee", role: "Backend" },
 ];
 
 const deviceIds = {
@@ -324,9 +324,121 @@ const server = createServer((request, response) => { void (async () => {
   }
   if (path === "/users") {
     if (method === "GET") send(200, users);
-    else if (method === "POST") { const user = { id: randomUUID(), name: name((await readBody(request)).name) }; users.push(user); send(201, user); }
+    else if (method === "POST") { const user: UserSummary = { id: randomUUID(), name: name((await readBody(request)).name), role: null }; users.push(user); send(201, user); }
     else fail(405, "Method not allowed");
     return;
+  }
+  const rolePath = path.match(/^\/users\/([^/]+)\/role$/);
+  if (rolePath && method === "PATCH") {
+    const user = users.find((candidate) => candidate.id === decodeURIComponent(rolePath[1]));
+    if (!user) fail(404, "User not found");
+    const body = await readBody(request) as { role?: string | null };
+    const trimmed = typeof body.role === "string" ? body.role.trim() : "";
+    if (trimmed.length > 64) fail(400, "Role must be at most 64 characters");
+    user.role = trimmed.length > 0 ? trimmed : null;
+    send(200, user); return;
+  }
+  const makeMockMember = (user: UserSummary, index: number, dayCount: number) => {
+    const activeMs = (index === 0 ? 6.5 : index === 1 ? 7.2 : 5.4) * 3_600_000;
+    const deepMs = Math.round(activeMs * (index === 0 ? 0.72 : index === 1 ? 0.68 : 0.61));
+    const commMs = Math.round(activeMs * 0.16);
+    const distMs = Math.round(activeMs * 0.06);
+    const uncatMs = Math.max(0, activeMs - deepMs - commMs - distMs);
+    return {
+      id: user.id,
+      name: user.name,
+      role: user.role ?? null,
+      is_online: index !== 2,
+      total_tracked_ms: activeMs + 30 * 60_000,
+      active_work_ms: activeMs,
+      idle_time_ms: 30 * 60_000,
+      deep_work_ms: deepMs,
+      communication_ms: commMs,
+      distraction_ms: distMs,
+      uncategorized_ms: uncatMs,
+      context_switches: 18 + index * 7,
+      median_focus_streak_ms: (22 - index * 4) * 60_000,
+      longest_deep_work_streak_ms: (75 - index * 10) * 60_000,
+      overall_human_confidence: index === 2 ? 0.42 : 0.98 - index * 0.04,
+      daily_work_ms: Array.from({ length: dayCount }, (_, day) =>
+        day % 7 === 5 || day % 7 === 6 ? 0 : Math.round((4 + ((day + index * 2) % 5)) * 3_600_000),
+      ),
+    };
+  };
+  const makeMockBenchmark = (role: string, group: ReturnType<typeof makeMockMember>[]) => {
+    const sum = (fn: (m: ReturnType<typeof makeMockMember>) => number) => group.reduce((acc, m) => acc + fn(m), 0);
+    const med = (vals: number[]) => {
+      if (!vals.length) return 0;
+      const sorted = [...vals].sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+    };
+    const active = group.filter((m) => m.active_work_ms > 0);
+    return {
+      role,
+      member_count: group.length,
+      active_member_count: active.length,
+      total_active_work_ms: sum((m) => m.active_work_ms),
+      total_deep_work_ms: sum((m) => m.deep_work_ms),
+      total_communication_ms: sum((m) => m.communication_ms),
+      total_distraction_ms: sum((m) => m.distraction_ms),
+      total_uncategorized_ms: sum((m) => m.uncategorized_ms),
+      median_active_work_ms: med(active.map((m) => m.active_work_ms)),
+      median_deep_work_ms: med(active.map((m) => m.deep_work_ms)),
+      median_deep_work_share: med(active.map((m) => m.deep_work_ms / m.active_work_ms)),
+      median_focus_streak_ms: med(active.map((m) => m.median_focus_streak_ms)),
+      median_switches_per_hour: active.length ? med(active.map((m) => m.context_switches / (m.active_work_ms / 3_600_000))) : null,
+      flagged_count: group.filter((m) => (m.overall_human_confidence ?? 1) < 0.8).length,
+    };
+  };
+  if (path === "/api/team/overview" && method === "GET") {
+    const boundsParam = url.searchParams.get("boundaries");
+    const dayCount = boundsParam ? Math.max(0, boundsParam.split(",").length - 1) : 0;
+    const members = users.map((u, i) => makeMockMember(u, i, dayCount));
+    const groups = new Map<string, { label: string; items: typeof members }>();
+    for (const member of members) {
+      if (!member.role) continue;
+      const key = member.role.toLowerCase();
+      const existing = groups.get(key);
+      if (existing) existing.items.push(member);
+      else groups.set(key, { label: member.role, items: [member] });
+    }
+    const roles = [...groups.values()].map(({ label, items }) => makeMockBenchmark(label, items));
+    const teamBench = makeMockBenchmark("Team median", members);
+    send(200, {
+      start: url.searchParams.get("start") ?? at(24 * 7),
+      end: url.searchParams.get("end") ?? at(0),
+      members,
+      roles,
+      team_median: roles.length >= 2 ? teamBench : null,
+      summary: {
+        total_members: members.length,
+        active_members: teamBench.active_member_count,
+        online_members: members.filter((m) => m.is_online).length,
+        flagged_members: teamBench.flagged_count,
+        total_tracked_ms: members.reduce((acc, m) => acc + m.total_tracked_ms, 0),
+        total_active_work_ms: teamBench.total_active_work_ms,
+        total_idle_time_ms: members.reduce((acc, m) => acc + m.idle_time_ms, 0),
+        total_deep_work_ms: teamBench.total_deep_work_ms,
+        total_communication_ms: teamBench.total_communication_ms,
+        total_distraction_ms: teamBench.total_distraction_ms,
+        total_uncategorized_ms: teamBench.total_uncategorized_ms,
+        median_active_work_ms: teamBench.median_active_work_ms,
+        median_deep_work_share: teamBench.median_deep_work_share,
+        median_focus_streak_ms: teamBench.median_focus_streak_ms,
+        median_switches_per_hour: teamBench.median_switches_per_hour,
+      },
+    }); return;
+  }
+  const benchPath = path.match(/^\/users\/([^/]+)\/role-benchmark$/);
+  if (benchPath && method === "GET") {
+    const user = users.find((candidate) => candidate.id === decodeURIComponent(benchPath[1]));
+    if (!user) fail(404, "User not found");
+    if (!user.role) { send(200, { role: null, benchmark: null }); return; }
+    const members = users.map((u, i) => makeMockMember(u, i, 0));
+    const peers = members.filter((m) => m.role?.toLowerCase() === user.role!.toLowerCase());
+    const benchmark = peers.length >= 2 ? makeMockBenchmark(user.role, peers) : null;
+    send(200, { role: user.role, benchmark }); return;
   }
   if (path === "/api/devices") {
     if (method === "GET") send(200, [...devices.values()].map(({ device_id, user_id }) => ({ device_id, user_id })));

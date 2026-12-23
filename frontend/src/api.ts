@@ -1,6 +1,15 @@
 import { config } from "./config";
 import { clearSession, sessionSignal, type SessionInfo } from "./session";
-import type { AnalyticsReport, ClassifierMode, TabLabel, TabObservation, UserAction, UserSummary } from "./types";
+import type {
+  AnalyticsReport,
+  ClassifierMode,
+  TabLabel,
+  TabObservation,
+  TeamOverviewReport,
+  UserAction,
+  UserRoleBenchmark,
+  UserSummary,
+} from "./types";
 
 export interface AdminAccount { id: string; username: string }
 export interface DeviceSummary { device_id: string; user_id: string }
@@ -44,6 +53,47 @@ export const approveDevice = (enrollment: Enrollment, user_id: string) => reques
 export const createUser = (name: string) => request<UserSummary>("/users", undefined, "POST", { name });
 export function getUsers(signal?: AbortSignal): Promise<UserSummary[]> {
   return request<UserSummary[]>("/users", signal);
+}
+
+export function updateUserRole(userId: string, role: string | null): Promise<UserSummary> {
+  return request<UserSummary>(
+    `/users/${encodeURIComponent(userId)}/role`,
+    undefined,
+    "PATCH",
+    { role },
+  );
+}
+
+export function getTeamOverview(
+  query: ActionsQuery & { boundaries?: number[]; classifier: ClassifierMode },
+  signal?: AbortSignal,
+): Promise<TeamOverviewReport> {
+  const params = new URLSearchParams({
+    start: query.start,
+    end: query.end,
+    classifier: query.classifier,
+  });
+  if (query.boundaries?.length) {
+    params.set("boundaries", query.boundaries.join(","));
+  }
+  return request<TeamOverviewReport>(`/api/team/overview?${params.toString()}`, signal);
+}
+
+export function getUserRoleBenchmark(
+  userId: string,
+  query: ActionsQuery,
+  classifier: ClassifierMode,
+  signal?: AbortSignal,
+): Promise<UserRoleBenchmark> {
+  const params = new URLSearchParams({
+    start: query.start,
+    end: query.end,
+    classifier,
+  });
+  return request<UserRoleBenchmark>(
+    `/users/${encodeURIComponent(userId)}/role-benchmark?${params.toString()}`,
+    signal,
+  );
 }
 
 export interface ActionsQuery {
