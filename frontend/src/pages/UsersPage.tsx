@@ -8,7 +8,7 @@ import {
   UsersRound,
 } from "lucide-react";
 import { useMemo, useState, type FormEvent } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { activityCategories } from "../analytics";
 import { getTeamOverview, getUsers, updateUserRole } from "../api";
 import { readClassifierPreference, saveClassifierPreference } from "../classifierPreference";
@@ -93,6 +93,7 @@ function FocusMixBar({
 
 export function UsersPage() {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const classifier: ClassifierMode = readClassifierPreference(searchParams);
   const requestedBoundary = searchParams.get("dayStart");
@@ -174,6 +175,17 @@ export function UsersPage() {
     };
   }, [overview.data?.members, users.data]);
 
+  const effectiveRoleFilter = useMemo(() => {
+    if (roleFilter === "__all__") return "__all__";
+    if (roleFilter === "__unassigned__") {
+      return roleCounts.unassigned > 0 && roleCounts.roles.length > 0 ? "__unassigned__" : "__all__";
+    }
+    return roleCounts.roles.some((item) => item.key === roleFilter) ? roleFilter : "__all__";
+  }, [roleFilter, roleCounts]);
+
+  const summary = overview.data?.summary;
+  const effectiveFlaggedOnly = flaggedOnly && (summary ? summary.flagged_members > 0 : true);
+
   const roleBenchmarkMap = useMemo(() => {
     const map = new Map<string, RoleBenchmark>();
     for (const bench of overview.data?.roles ?? []) {
@@ -204,12 +216,12 @@ export function UsersPage() {
     );
 
     const filtered = base.filter(({ user, metrics }) => {
-      if (roleFilter === "__unassigned__") {
+      if (effectiveRoleFilter === "__unassigned__") {
         if (user.role?.trim()) return false;
-      } else if (roleFilter !== "__all__") {
-        if (normalizeRoleKey(user.role) !== roleFilter) return false;
+      } else if (effectiveRoleFilter !== "__all__") {
+        if (normalizeRoleKey(user.role) !== effectiveRoleFilter) return false;
       }
-      if (flaggedOnly) {
+      if (effectiveFlaggedOnly) {
         const conf = metrics?.overall_human_confidence ?? null;
         if (conf === null || conf >= FLAGGED_THRESHOLD) return false;
       }
@@ -248,9 +260,8 @@ export function UsersPage() {
     });
 
     return filtered;
-  }, [overview.data?.members, users.data, memberById, roleFilter, flaggedOnly, sortKey]);
+  }, [overview.data?.members, users.data, memberById, effectiveRoleFilter, effectiveFlaggedOnly, sortKey]);
 
-  const summary = overview.data?.summary;
   const totalDeepShare =
     summary && summary.total_active_work_ms > 0
       ? Math.round((summary.total_deep_work_ms / summary.total_active_work_ms) * 100)
@@ -309,7 +320,7 @@ export function UsersPage() {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["users"] }),
       queryClient.invalidateQueries({ queryKey: ["team-overview"] }),
-      queryClient.invalidateQueries({ queryKey: ["role-benchmark", userId] }),
+      queryClient.invalidateQueries({ queryKey: ["role-benchmark"] }),
     ]);
   }
 
@@ -530,7 +541,7 @@ export function UsersPage() {
                   {!summary
                     ? "Loading…"
                     : summary.flagged_members > 0
-                      ? flaggedOnly
+                      ? effectiveFlaggedOnly
                         ? "Showing flagged only"
                         : "Click count to filter"
                       : "No anomalous patterns"}
@@ -590,6 +601,12 @@ export function UsersPage() {
         boundary={boundary}
         onBoundaryChange={(value) => {
           setSelectedDay(null);
+          if (activePreset) {
+            const nextDays = recentWorkDays(new Date(), value);
+            const next = presetRange(activePreset, nextDays);
+            setDraftRange(next);
+            setRange(next);
+          }
           setSearchParams(
             (previous) => {
               const next = new URLSearchParams(previous);
@@ -614,7 +631,7 @@ export function UsersPage() {
               type="button"
               onClick={() => setRoleFilter("__all__")}
               className={`rounded-full px-3 py-1 text-xs font-medium transition ${
-                roleFilter === "__all__"
+                effectiveRoleFilter === "__all__"
                   ? "bg-heading text-white"
                   : "border border-slate-200 bg-white text-slate-700 hover:border-slate-300"
               }`}
@@ -622,7 +639,7 @@ export function UsersPage() {
               All ({totalMembers})
             </button>
             {roleCounts.roles.map((item) => {
-              const selected = roleFilter === item.key;
+              const selected = effectiveRoleFilter === item.key;
               return (
                 <button
                   key={item.key}
@@ -649,10 +666,10 @@ export function UsersPage() {
               <button
                 type="button"
                 onClick={() =>
-                  setRoleFilter(roleFilter === "__unassigned__" ? "__all__" : "__unassigned__")
+                  setRoleFilter(effectiveRoleFilter === "__unassigned__" ? "__all__" : "__unassigned__")
                 }
                 className={`rounded-full px-3 py-1 text-xs font-medium transition ${
-                  roleFilter === "__unassigned__"
+                  effectiveRoleFilter === "__unassigned__"
                     ? "bg-heading text-white"
                     : "border border-slate-200 bg-white text-slate-600 hover:border-slate-300"
                 }`}
@@ -668,7 +685,7 @@ export function UsersPage() {
                 type="button"
                 onClick={() => setFlaggedOnly((current) => !current)}
                 className={`rounded-full px-3 py-1 text-xs font-medium transition ${
-                  flaggedOnly
+                  effectiveFlaggedOnly
                     ? "bg-[#b42318] text-white"
                     : "border border-amber-200 bg-amber-50/70 text-amber-800 hover:bg-amber-100/70"
                 }`}
@@ -749,7 +766,18 @@ export function UsersPage() {
                   const href = userLink(user.id);
 
                   return (
-                    <tr key={user.id} className="group transition-colors hover:bg-accent/5">
+                    <tr
+                      key={user.id}
+                      onClick={(event) => {
+                        if (event.defaultPrevented) return;
+                        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                        if (typeof window !== "undefined" && window.getSelection()?.toString()) return;
+                        const target = event.target as HTMLElement | null;
+                        if (target?.closest("a, button, input, select, form")) return;
+                        void navigate(href);
+                      }}
+                      className="group cursor-pointer transition-colors hover:bg-accent/5"
+                    >
                       <td className="px-4 py-4 sm:px-6">
                         <div className="flex flex-wrap items-center gap-3">
                           <Link
@@ -766,7 +794,9 @@ export function UsersPage() {
                                 />
                               )}
                             </span>
-                            <span className="font-medium text-ink">{user.name}</span>
+                            <span className="font-medium text-ink transition-colors group-hover:text-accent">
+                              {user.name}
+                            </span>
                           </Link>
                           <RoleBadge
                             role={user.role}
@@ -784,7 +814,7 @@ export function UsersPage() {
                             <div className="h-2 w-full animate-pulse rounded-full bg-slate-100" />
                           </div>
                         ) : (
-                          <Link to={href} className="block space-y-1.5">
+                          <div className="space-y-1.5">
                             <div className="flex items-baseline justify-between gap-2 text-xs tabular-nums">
                               <span className="font-semibold text-ink">
                                 {formatDetailedDuration(metrics.active_work_ms)}
@@ -823,7 +853,7 @@ export function UsersPage() {
                                 />
                               )}
                             </div>
-                          </Link>
+                          </div>
                         )}
                       </td>
 
@@ -834,7 +864,7 @@ export function UsersPage() {
                             <div className="h-1.5 w-full animate-pulse rounded-full bg-slate-100" />
                           </div>
                         ) : (
-                          <Link to={href} className="block space-y-1.5">
+                          <div className="space-y-1.5">
                             <span className="text-xs text-slate-500 tabular-nums">
                               {metrics.active_work_ms > 0 ? `${workPct}% work` : "No activity"}
                             </span>
@@ -845,7 +875,7 @@ export function UsersPage() {
                               uncategorized={metrics.uncategorized_ms}
                               active={metrics.active_work_ms}
                             />
-                          </Link>
+                          </div>
                         )}
                       </td>
 
@@ -853,9 +883,7 @@ export function UsersPage() {
                         {!metrics ? (
                           <div className="h-3.5 w-16 animate-pulse rounded bg-slate-200/70" />
                         ) : (
-                          <Link to={href} className={conf.color}>
-                            {conf.label}
-                          </Link>
+                          <span className={conf.color}>{conf.label}</span>
                         )}
                       </td>
 
@@ -865,7 +893,10 @@ export function UsersPage() {
                           className="grid place-items-center px-4 py-4 text-slate-400 transition-colors group-hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent sm:px-6"
                           aria-label={`View ${user.name}`}
                         >
-                          <ArrowRight className="size-4" aria-hidden="true" />
+                          <ArrowRight
+                            className="size-4 transition-transform group-hover:translate-x-0.5"
+                            aria-hidden="true"
+                          />
                         </Link>
                       </td>
                     </tr>
@@ -926,7 +957,7 @@ export function UsersPage() {
                   <tbody className="divide-y divide-slate-100">
                     {rows.map(({ bench, isBaseline }) => {
                       const key = normalizeRoleKey(bench.role);
-                      const selected = !isBaseline && roleFilter === key;
+                      const selected = !isBaseline && effectiveRoleFilter === key;
                       const widthPct =
                         maxMedianActive > 0
                           ? (bench.median_active_work_ms / maxMedianActive) * 100

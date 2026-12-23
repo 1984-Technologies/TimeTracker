@@ -1,5 +1,6 @@
 import { Plus } from "lucide-react";
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
 import { roleColor } from "../roles";
 
 interface RoleBadgeProps {
@@ -9,12 +10,22 @@ interface RoleBadgeProps {
   onSave?: (role: string | null) => Promise<void>;
 }
 
+const POPOVER_WIDTH = 224;
+const VIEWPORT_MARGIN = 12;
+const FLIP_THRESHOLD = 170;
+
 export function RoleBadge({ role, suggestions = [], editable = false, onSave }: RoleBadgeProps) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState(role ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState<{ top: number; left: number; above: boolean }>({
+    top: 0,
+    left: 0,
+    above: false,
+  });
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLFormElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listId = useId();
   const normalizedRole = role?.trim() || null;
@@ -23,14 +34,35 @@ export function RoleBadge({ role, suggestions = [], editable = false, onSave }: 
     setDraft(normalizedRole ?? "");
   }, [normalizedRole]);
 
+  const updatePosition = useCallback(() => {
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const above = spaceBelow < FLIP_THRESHOLD && rect.top > FLIP_THRESHOLD;
+    const maxLeft = Math.max(VIEWPORT_MARGIN, window.innerWidth - POPOVER_WIDTH - VIEWPORT_MARGIN);
+    const left = Math.min(maxLeft, Math.max(VIEWPORT_MARGIN, rect.left));
+    const top = above ? rect.top - 6 : rect.bottom + 6;
+    setPosition({ top, left, above });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updatePosition();
+  }, [open, updatePosition]);
+
   useEffect(() => {
     if (!open) return;
     inputRef.current?.focus();
     function handleOutside(event: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-        setOpen(false);
-        setError(null);
+      const target = event.target as Node;
+      if (
+        triggerRef.current?.contains(target) ||
+        popoverRef.current?.contains(target)
+      ) {
+        return;
       }
+      setOpen(false);
+      setError(null);
     }
     function handleKey(event: KeyboardEvent) {
       if (event.key === "Escape") {
@@ -38,13 +70,18 @@ export function RoleBadge({ role, suggestions = [], editable = false, onSave }: 
         setError(null);
       }
     }
+    const handleScrollOrResize = () => updatePosition();
     document.addEventListener("mousedown", handleOutside);
     document.addEventListener("keydown", handleKey);
+    window.addEventListener("scroll", handleScrollOrResize, true);
+    window.addEventListener("resize", handleScrollOrResize);
     return () => {
       document.removeEventListener("mousedown", handleOutside);
       document.removeEventListener("keydown", handleKey);
+      window.removeEventListener("scroll", handleScrollOrResize, true);
+      window.removeEventListener("resize", handleScrollOrResize);
     };
-  }, [open]);
+  }, [open, updatePosition]);
 
   async function commit(nextRole: string | null) {
     if (!onSave) return;
@@ -82,12 +119,9 @@ export function RoleBadge({ role, suggestions = [], editable = false, onSave }: 
   }
 
   return (
-    <div
-      ref={containerRef}
-      className="relative inline-flex"
-      onClick={(event) => event.stopPropagation()}
-    >
+    <>
       <button
+        ref={triggerRef}
         type="button"
         onClick={(event) => {
           event.preventDefault();
@@ -120,62 +154,73 @@ export function RoleBadge({ role, suggestions = [], editable = false, onSave }: 
         )}
       </button>
 
-      {open && (
-        <form
-          onSubmit={handleSubmit}
-          className="absolute left-0 top-full z-40 mt-1.5 w-56 rounded-xl border border-slate-200 bg-white p-3 shadow-panel"
-        >
-          <label className="block text-[11px] font-medium text-slate-500">
-            Role
-            <input
-              ref={inputRef}
-              list={listId}
-              value={draft}
-              maxLength={64}
-              placeholder="e.g. Backend"
-              onChange={(event) => setDraft(event.target.value)}
-              className="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-ink outline-none focus:border-accent focus:ring-2 focus:ring-accent/15"
-            />
-            <datalist id={listId}>
-              {suggestions.map((item) => (
-                <option key={item} value={item} />
-              ))}
-            </datalist>
-          </label>
-          {error && <p className="mt-1.5 text-[11px] text-[#b42318]">{error}</p>}
-          <div className="mt-2.5 flex items-center justify-between gap-2">
-            {normalizedRole ? (
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void commit(null)}
-                className="text-[11px] font-medium text-slate-500 transition hover:text-[#b42318] disabled:opacity-50"
-              >
-                Clear
-              </button>
-            ) : (
-              <span />
-            )}
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => setOpen(false)}
-                className="rounded-lg px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={saving}
-                className="rounded-lg bg-heading px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-[#103653] disabled:opacity-50"
-              >
-                Save
-              </button>
+      {open &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <form
+            ref={popoverRef}
+            onSubmit={handleSubmit}
+            onClick={(event) => event.stopPropagation()}
+            style={{
+              top: position.top,
+              left: position.left,
+              width: POPOVER_WIDTH,
+              transform: position.above ? "translateY(-100%)" : undefined,
+            }}
+            className="fixed z-50 rounded-xl border border-slate-200 bg-white p-3 shadow-panel"
+          >
+            <label className="block text-[11px] font-medium text-slate-500">
+              Role
+              <input
+                ref={inputRef}
+                list={listId}
+                value={draft}
+                maxLength={64}
+                placeholder="e.g. Backend"
+                onChange={(event) => setDraft(event.target.value)}
+                className="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-ink outline-none focus:border-accent focus:ring-2 focus:ring-accent/15"
+              />
+              <datalist id={listId}>
+                {suggestions.map((item) => (
+                  <option key={item} value={item} />
+                ))}
+              </datalist>
+            </label>
+            {error && <p className="mt-1.5 text-[11px] text-[#b42318]">{error}</p>}
+            <div className="mt-2.5 flex items-center justify-between gap-2">
+              {normalizedRole ? (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void commit(null)}
+                  className="text-[11px] font-medium text-slate-500 transition hover:text-[#b42318] disabled:opacity-50"
+                >
+                  Clear
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => setOpen(false)}
+                  className="rounded-lg px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="rounded-lg bg-heading px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-[#103653] disabled:opacity-50"
+                >
+                  Save
+                </button>
+              </div>
             </div>
-          </div>
-        </form>
-      )}
-    </div>
+          </form>,
+          document.body,
+        )}
+    </>
   );
 }

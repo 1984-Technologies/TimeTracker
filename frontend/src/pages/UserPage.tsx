@@ -209,7 +209,7 @@ export function UserPage() {
                       await Promise.all([
                         queryClient.invalidateQueries({ queryKey: ["users"] }),
                         queryClient.invalidateQueries({ queryKey: ["team-overview"] }),
-                        queryClient.invalidateQueries({ queryKey: ["role-benchmark", userId] }),
+                        queryClient.invalidateQueries({ queryKey: ["role-benchmark"] }),
                       ]);
                     }}
                   />
