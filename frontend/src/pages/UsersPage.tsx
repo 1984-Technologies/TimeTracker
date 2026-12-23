@@ -17,11 +17,16 @@ import { InfoTooltip } from "../components/InfoTooltip";
 import { RoleBadge } from "../components/RoleBadge";
 import { TeamDailyChart } from "../components/TeamDailyChart";
 import { formatDetailedDuration, toDateTimeLocal } from "../lib";
+import {
+  readTeamRangePreference,
+  saveTeamRangePreference,
+  type RangePreset,
+  type StoredTeamRange,
+} from "../rangePreference";
 import { formatRelativeDelta, normalizeRoleKey, roleColor } from "../roles";
 import type { ClassifierMode, RoleBenchmark, TeamMemberOverview, UserSummary } from "../types";
-import { DEFAULT_DAY_BOUNDARY, recentWorkDays, type WorkDay } from "../workDays";
+import { DEFAULT_DAY_BOUNDARY, recentWorkDays, workDayOnDate, type WorkDay } from "../workDays";
 
-type RangePreset = "today" | "7d" | "30d";
 type SortKey = "active" | "work_share" | "confidence" | "role" | "name";
 
 const FLAGGED_THRESHOLD = 0.8;
@@ -107,21 +112,56 @@ export function UsersPage() {
     [workDays],
   );
 
-  const [activePreset, setActivePreset] = useState<RangePreset | null>("7d");
-  const [draftRange, setDraftRange] = useState(() => presetRange("7d", workDays));
-  const [range, setRange] = useState(() => presetRange("7d", workDays));
-  const [selectedDay, setSelectedDay] = useState<number | null>(null);
+  const initialTeamRange = useMemo(() => {
+    const pref = readTeamRangePreference(searchParams);
+    if (pref.kind === "preset") {
+      return {
+        preset: pref.preset,
+        range: presetRange(pref.preset, workDays),
+        selectedDay: null as number | null,
+      };
+    }
+    const startMs = Date.parse(pref.start);
+    const endMs = Date.parse(pref.end);
+    const matchedDay = workDays.find(
+      (day) =>
+        Math.abs(day.start - startMs) < 60_000 && Math.abs(day.end - endMs) < 60_000,
+    );
+    return {
+      preset: null as RangePreset | null,
+      range: {
+        start: toDateTimeLocal(new Date(startMs)),
+        end: toDateTimeLocal(new Date(endMs)),
+      },
+      selectedDay: matchedDay?.start ?? null,
+    };
+    // Intentionally read once on mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const [activePreset, setActivePreset] = useState<RangePreset | null>(initialTeamRange.preset);
+  const [draftRange, setDraftRange] = useState(initialTeamRange.range);
+  const [range, setRange] = useState(initialTeamRange.range);
+  const [selectedDay, setSelectedDay] = useState<number | null>(initialTeamRange.selectedDay);
   const [roleFilter, setRoleFilter] = useState<string>("__all__");
   const [flaggedOnly, setFlaggedOnly] = useState(false);
   const [sortKey, setSortKey] = useState<SortKey>("active");
 
-  const appliedRange = useMemo(
-    () => ({
-      start: new Date(range.start).toISOString(),
-      end: new Date(range.end).toISOString(),
-    }),
-    [range],
-  );
+  const appliedRange = useMemo(() => {
+    const startMs = Date.parse(range.start);
+    const endMs = Date.parse(range.end);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs > endMs) {
+      const fallback = presetRange("7d", workDays);
+      return {
+        start: new Date(fallback.start).toISOString(),
+        end: new Date(fallback.end).toISOString(),
+      };
+    }
+    return {
+      start: new Date(startMs).toISOString(),
+      end: new Date(endMs).toISOString(),
+    };
+  }, [range, workDays]);
 
   const users = useQuery({
     queryKey: ["users"],
@@ -267,19 +307,49 @@ export function UsersPage() {
       ? Math.round((summary.total_deep_work_ms / summary.total_active_work_ms) * 100)
       : 0;
 
+  function syncTeamRangeUrl(value: StoredTeamRange) {
+    saveTeamRangePreference(value);
+    setSearchParams(
+      (previous) => {
+        const next = new URLSearchParams(previous);
+        if (value.kind === "preset") {
+          next.delete("start");
+          next.delete("end");
+          if (value.preset === "7d") next.delete("preset");
+          else next.set("preset", value.preset);
+        } else {
+          next.delete("preset");
+          next.set("start", value.start);
+          next.set("end", value.end);
+        }
+        return next;
+      },
+      { replace: true },
+    );
+  }
+
   function handlePreset(preset: RangePreset) {
     const next = presetRange(preset, workDays);
     setActivePreset(preset);
     setSelectedDay(null);
     setDraftRange(next);
     setRange(next);
+    syncTeamRangeUrl({ kind: "preset", preset });
   }
 
   function applyRange(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const startMs = Date.parse(draftRange.start);
+    const endMs = Date.parse(draftRange.end);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs > endMs) return;
     setActivePreset(null);
     setSelectedDay(null);
     setRange(draftRange);
+    syncTeamRangeUrl({
+      kind: "custom",
+      start: new Date(startMs).toISOString(),
+      end: new Date(endMs).toISOString(),
+    });
   }
 
   function jumpToNow() {
@@ -292,6 +362,15 @@ export function UsersPage() {
     };
     setDraftRange(next);
     setRange(next);
+    const startMs = Date.parse(next.start);
+    const endMs = Date.parse(next.end);
+    if (Number.isFinite(startMs) && Number.isFinite(endMs) && startMs <= endMs) {
+      syncTeamRangeUrl({
+        kind: "custom",
+        start: new Date(startMs).toISOString(),
+        end: new Date(endMs).toISOString(),
+      });
+    }
   }
 
   function handleSelectDay(day: WorkDay) {
@@ -300,6 +379,11 @@ export function UsersPage() {
     setSelectedDay(day.start);
     setDraftRange(next);
     setRange(next);
+    syncTeamRangeUrl({
+      kind: "custom",
+      start: new Date(day.start).toISOString(),
+      end: new Date(day.end).toISOString(),
+    });
   }
 
   function handleClassifierChange(nextMode: ClassifierMode) {
@@ -600,18 +684,38 @@ export function UsersPage() {
         members={overview.data?.members ?? []}
         boundary={boundary}
         onBoundaryChange={(value) => {
-          setSelectedDay(null);
+          const nextDays = recentWorkDays(new Date(), value);
+          let nextRange: StoredTeamRange | null = null;
           if (activePreset) {
-            const nextDays = recentWorkDays(new Date(), value);
             const next = presetRange(activePreset, nextDays);
             setDraftRange(next);
             setRange(next);
+            nextRange = { kind: "preset", preset: activePreset };
+          } else if (selectedDay !== null) {
+            const shifted = workDayOnDate(new Date(selectedDay), value);
+            const next = dayRange(shifted);
+            setSelectedDay(shifted.start);
+            setDraftRange(next);
+            setRange(next);
+            nextRange = {
+              kind: "custom",
+              start: new Date(shifted.start).toISOString(),
+              end: new Date(shifted.end).toISOString(),
+            };
+          } else {
+            setSelectedDay(null);
           }
+          if (nextRange) saveTeamRangePreference(nextRange);
           setSearchParams(
             (previous) => {
               const next = new URLSearchParams(previous);
               if (value === DEFAULT_DAY_BOUNDARY) next.delete("dayStart");
               else next.set("dayStart", value);
+              if (nextRange?.kind === "custom") {
+                next.delete("preset");
+                next.set("start", nextRange.start);
+                next.set("end", nextRange.end);
+              }
               return next;
             },
             { replace: true },

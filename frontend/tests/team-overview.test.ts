@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createServer } from "vite";
 import { readClassifierPreference } from "../src/classifierPreference";
+import { parseRangeFromParams, readTeamRangePreference } from "../src/rangePreference";
 import { formatRelativeDelta, formatShareDeltaPp, normalizeRoleKey, roleColor } from "../src/roles";
 
 test("role helpers produce stable colors, keys, and readable deltas", () => {
@@ -25,6 +26,18 @@ test("classifier preference honors URL param and defaults safely on SSR", () => 
   assert.equal(readClassifierPreference(new URLSearchParams("classifier=rules")), "rules");
   assert.equal(readClassifierPreference(new URLSearchParams("classifier=embeddings")), "embeddings");
   assert.equal(readClassifierPreference(new URLSearchParams("classifier=unknown")), "embeddings");
+});
+
+test("team range preference parses presets, validates custom dates, and defaults safely on SSR", () => {
+  assert.deepEqual(readTeamRangePreference(new URLSearchParams()), { kind: "preset", preset: "7d" });
+  assert.deepEqual(readTeamRangePreference(new URLSearchParams("preset=30d")), { kind: "preset", preset: "30d" });
+  assert.deepEqual(readTeamRangePreference(new URLSearchParams("preset=invalid")), { kind: "preset", preset: "7d" });
+  assert.deepEqual(
+    readTeamRangePreference(new URLSearchParams("start=2026-12-01T00:00:00.000Z&end=2026-12-10T00:00:00.000Z")),
+    { kind: "custom", start: "2026-12-01T00:00:00.000Z", end: "2026-12-10T00:00:00.000Z" },
+  );
+  assert.equal(parseRangeFromParams(new URLSearchParams("start=2026-12-10T00:00:00Z&end=2026-12-01T00:00:00Z")), null);
+  assert.equal(parseRangeFromParams(new URLSearchParams("start=garbage&end=2026-12-01T00:00:00Z")), null);
 });
 
 test("UsersPage renders team summary, daily chart, members, and role comparison", async (t) => {

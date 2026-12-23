@@ -1,7 +1,7 @@
 import { Plus } from "lucide-react";
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
-import { roleColor } from "../roles";
+import { normalizeRoleKey, roleColor } from "../roles";
 
 interface RoleBadgeProps {
   role: string | null | undefined;
@@ -10,9 +10,10 @@ interface RoleBadgeProps {
   onSave?: (role: string | null) => Promise<void>;
 }
 
-const POPOVER_WIDTH = 224;
+const POPOVER_WIDTH = 228;
 const VIEWPORT_MARGIN = 12;
-const FLIP_THRESHOLD = 170;
+const FLIP_THRESHOLD = 220;
+const MAX_VISIBLE_SUGGESTIONS = 6;
 
 export function RoleBadge({ role, suggestions = [], editable = false, onSave }: RoleBadgeProps) {
   const [open, setOpen] = useState(false);
@@ -27,8 +28,20 @@ export function RoleBadge({ role, suggestions = [], editable = false, onSave }: 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLFormElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const listId = useId();
   const normalizedRole = role?.trim() || null;
+
+  const filteredSuggestions = useMemo(() => {
+    const query = normalizeRoleKey(draft);
+    return suggestions
+      .filter((item) => {
+        const key = normalizeRoleKey(item);
+        if (!key) return false;
+        if (query && !key.includes(query)) return false;
+        return true;
+      })
+      .sort((a, b) => a.localeCompare(b))
+      .slice(0, MAX_VISIBLE_SUGGESTIONS);
+  }, [draft, suggestions]);
 
   useEffect(() => {
     setDraft(normalizedRole ?? "");
@@ -48,7 +61,7 @@ export function RoleBadge({ role, suggestions = [], editable = false, onSave }: 
   useLayoutEffect(() => {
     if (!open) return;
     updatePosition();
-  }, [open, updatePosition]);
+  }, [open, updatePosition, filteredSuggestions.length]);
 
   useEffect(() => {
     if (!open) return;
@@ -85,6 +98,7 @@ export function RoleBadge({ role, suggestions = [], editable = false, onSave }: 
 
   async function commit(nextRole: string | null) {
     if (!onSave) return;
+    inputRef.current?.blur();
     setSaving(true);
     setError(null);
     try {
@@ -173,19 +187,43 @@ export function RoleBadge({ role, suggestions = [], editable = false, onSave }: 
               Role
               <input
                 ref={inputRef}
-                list={listId}
                 value={draft}
                 maxLength={64}
+                autoComplete="off"
+                spellCheck={false}
+                disabled={saving}
                 placeholder="e.g. Backend"
                 onChange={(event) => setDraft(event.target.value)}
-                className="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-ink outline-none focus:border-accent focus:ring-2 focus:ring-accent/15"
+                className="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-ink outline-none focus:border-accent focus:ring-2 focus:ring-accent/15 disabled:opacity-60"
               />
-              <datalist id={listId}>
-                {suggestions.map((item) => (
-                  <option key={item} value={item} />
-                ))}
-              </datalist>
             </label>
+            {filteredSuggestions.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1">
+                {filteredSuggestions.map((item) => {
+                  const isCurrent = normalizeRoleKey(item) === normalizeRoleKey(normalizedRole);
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void commit(item)}
+                      className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium transition disabled:opacity-50 ${
+                        isCurrent
+                          ? "border-accent bg-accent/10 text-heading"
+                          : "border-slate-200 bg-white text-slate-700 hover:border-accent hover:text-accent"
+                      }`}
+                    >
+                      <span
+                        className="size-1.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: roleColor(item) }}
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">{item}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             {error && <p className="mt-1.5 text-[11px] text-[#b42318]">{error}</p>}
             <div className="mt-2.5 flex items-center justify-between gap-2">
               {normalizedRole ? (

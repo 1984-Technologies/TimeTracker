@@ -25,6 +25,7 @@ import { ErrorState, LoadingState } from "../components/Feedback";
 import { RoleBadge } from "../components/RoleBadge";
 import { SensorStatusGrid } from "../components/SensorStatusGrid";
 import { toDateTimeLocal } from "../lib";
+import { parseRangeFromParams } from "../rangePreference";
 import { normalizeRoleKey } from "../roles";
 import type { ClassifierMode } from "../types";
 import { DEFAULT_DAY_BOUNDARY, recentWorkDays, workDayOnDate, type WorkDay } from "../workDays";
@@ -53,25 +54,27 @@ export function UserPage() {
   const workDays = recentWorkDays(new Date(), boundary);
   const currentDay = workDays[workDays.length - 1];
   const initialRange = (() => {
-    const startParam = searchParams.get("start");
-    const endParam = searchParams.get("end");
-    const startMs = startParam ? Date.parse(startParam) : Number.NaN;
-    const endMs = endParam ? Date.parse(endParam) : Number.NaN;
-    if (Number.isFinite(startMs) && Number.isFinite(endMs) && startMs <= endMs) {
+    const parsed = parseRangeFromParams(searchParams);
+    if (parsed) {
+      const matchedDay = workDays.find(
+        (day) =>
+          Math.abs(day.start - parsed.startMs) < 60_000 &&
+          Math.abs(day.end - parsed.endMs) < 60_000,
+      );
       return {
-        custom: true,
+        dayStart: matchedDay?.start ?? null,
         range: {
-          start: toDateTimeLocal(new Date(startMs)),
-          end: toDateTimeLocal(new Date(endMs)),
+          start: toDateTimeLocal(new Date(parsed.startMs)),
+          end: toDateTimeLocal(new Date(parsed.endMs)),
         },
       };
     }
-    return { custom: false, range: dayRange(currentDay) };
+    return { dayStart: currentDay.start, range: dayRange(currentDay) };
   })();
   const [draftRange, setDraftRange] = useState(() => initialRange.range);
   const [range, setRange] = useState(() => initialRange.range);
   const [dayFocus, setDayFocus] = useState<{ start: number; revision: number } | null>(() =>
-    initialRange.custom ? null : { start: currentDay.start, revision: 1 },
+    initialRange.dayStart !== null ? { start: initialRange.dayStart, revision: 1 } : null,
   );
   const dayBoundaries = [...workDays.map((day) => day.start), currentDay.end];
   const [excludedDevices, setExcludedDevices] = useState<Set<string>>(() => new Set());
@@ -157,10 +160,29 @@ export function UserPage() {
     () => orderedActions.filter((action) => !excludedDevices.has(action.device_id)),
     [orderedActions, excludedDevices],
   );
+  function syncRangeUrl(nextRange: { start: string; end: string }) {
+    const startMs = Date.parse(nextRange.start);
+    const endMs = Date.parse(nextRange.end);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs > endMs) return;
+    setSearchParams(
+      (previous) => {
+        const next = new URLSearchParams(previous);
+        next.set("start", new Date(startMs).toISOString());
+        next.set("end", new Date(endMs).toISOString());
+        return next;
+      },
+      { replace: true },
+    );
+  }
+
   function applyRange(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const startMs = Date.parse(draftRange.start);
+    const endMs = Date.parse(draftRange.end);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs > endMs) return;
     setDayFocus(null);
     setRange(draftRange);
+    syncRangeUrl(draftRange);
   }
 
   function jumpToNow() {
@@ -172,6 +194,7 @@ export function UserPage() {
     };
     setDraftRange(next);
     setRange(next);
+    syncRangeUrl(next);
   }
 
   function focusDay(day: WorkDay) {
@@ -179,6 +202,7 @@ export function UserPage() {
     setDayFocus((current) => ({ start: day.start, revision: (current?.revision ?? 0) + 1 }));
     setDraftRange(next);
     setRange(next);
+    syncRangeUrl(next);
   }
 
   return (
