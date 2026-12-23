@@ -32,6 +32,8 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: Build desktop client
         run: cargo build --locked --release -p timetracker-client --features desktop-ui --target x86_64-pc-windows-msvc
       - name: Prepare download

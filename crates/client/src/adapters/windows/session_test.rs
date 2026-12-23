@@ -200,7 +200,7 @@ async fn interactive_windows_session() {
                         eprintln!("{:?}", event.kind);
                     }
                     match event.kind {
-                        ObservationKind::FocusedApplicationChanged { app_id, title } => {
+                        ObservationKind::FocusedApplicationChanged { app_id, title, .. } => {
                             if title.as_deref() == Some("TimeTracker adapter test — initial") {
                                 assert!(app_id.ends_with(".exe"));
                                 initial = true;
