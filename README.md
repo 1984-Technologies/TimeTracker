@@ -17,7 +17,7 @@ Starts PostgreSQL, the server, and the dashboard. The server prints the dashboar
 link and hostname to enter in the client. For remote clients, prefix the command
 with `SERVER_HOST=192.168.1.20` using your server's IP/hostname.
 
-### B — Client
+### B — Client (Linux)
 
 ```sh
 docker compose -f compose.client.yaml run --build --rm client
@@ -28,7 +28,7 @@ set `SERVER_HOST` and use `docker compose -f compose.client.yaml up --build`.
 Copy the registration link from the client window into your browser, sign in,
 and approve the device under **Devices**. Collection starts after approval.
 
-### C — Server and client together
+### C — Server and client together (Linux)
 
 ```sh
 docker compose -f compose.both.yaml up --build
@@ -47,6 +47,20 @@ sensors). They share the host display, session sockets, and input devices.
 UID/GID default to `1000`; set
 `LOCAL_UID`/`LOCAL_GID` to your user/group IDs if different. Sensor access follows
 your host user's permissions. No host Rust, Node.js, Python, or launch scripts needed.
+
+### Windows
+
+Use the native Windows executable for desktop tracking. The **Windows client**
+GitHub Actions workflow builds it on pushes to `main` and this feature branch,
+pull requests, version tags, and manual runs. Download the
+`timetracker-client-windows-x64` artifact from a successful run and extract it.
+
+Start the backend with `docker compose -f compose.server.yaml up --build` in
+Docker Desktop (Linux containers), then double-click `TimeTracker.exe` and approve
+the device in the dashboard. No local Rust build is required. The executable
+requires the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+See [Windows client instructions](docs/windows-client.md) for remote servers and
+the registration steps.
 
 ## Building
 
