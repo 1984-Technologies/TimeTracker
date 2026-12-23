@@ -132,10 +132,8 @@ impl AuthenticityDetector for FittsKinematicDetector {
                 });
             }
 
-            let has_other_kinematic_anomaly = is_symmetric
-                || is_low_tp_variance
-                || mean_alignment < 0.30
-                || mean_hover_ms.is_some_and(|h| h < 10.0);
+            let has_other_kinematic_anomaly =
+                is_symmetric || is_low_tp_variance || mean_alignment < 0.30;
 
             // 3. Неестественно прямые траектории: идеальная прямая (< 1.005) — жёсткий признак синтетики сам по себе;
             // зона 1.005..1.02 встречается на тачпадах, поэтому требует подтверждения другой аномалией кинематики.
@@ -186,9 +184,11 @@ impl AuthenticityDetector for FittsKinematicDetector {
             }
 
             // 6. Сверхчеловеческая пропускная способность: либо явный телепорт (> 35 бит/с),
-            // либо быстрые перелёты (> 8 бит/с) в сочетании с синтетической прямотой, Безье или нулевой дисперсией TP
+            // либо быстрые перелёты (> 8 бит/с) в сочетании с независимым признаком синтетики
+            // (симметричный Безье, идеальная прямая < 1.005 или нулевая дисперсия TP).
             let is_superhuman_tp = mean_tp > 35.0
-                || (mean_tp > 8.0 && (is_symmetric || is_straight_synthetic || is_low_tp_variance));
+                || (mean_tp > 8.0
+                    && (is_symmetric || mean_straightness < 1.005 || is_low_tp_variance));
             if is_superhuman_tp {
                 window_anomalous = true;
                 raw_flags.push(AnomalyFlag {
@@ -223,6 +223,15 @@ impl AuthenticityDetector for FittsKinematicDetector {
                 // Одиночный флаг: плавно штрафует короткий выброс, но гарантированно роняет
                 // продолжительную синтетику (>= 50% смены -> <= 22%, >= 70% -> 0%).
                 let severity_penalty = (0.15 + 1.25 * infected_ratio).clamp(0.0, 1.0);
+                (1.0 - severity_penalty).clamp(0.0, 1.0)
+            } else if infected_ratio < 0.15 {
+                // Короткий изолированный эпизод (< 15% смены) плавно нарастает до полного штрафа к 15%,
+                // чтобы 6-минутный выброс в 8-часовом дне не обваливал итоговую оценку сразу до 15%.
+                let base = 0.10 + 0.08 * (distinct_codes.len().min(4) as f64);
+                let target_at_15 =
+                    (0.45 + 0.20 * (distinct_codes.len() as f64) + 0.55 * 0.15).clamp(0.0, 1.0);
+                let t = (infected_ratio / 0.15).clamp(0.0, 1.0);
+                let severity_penalty = base + (target_at_15 - base) * t;
                 (1.0 - severity_penalty).clamp(0.0, 1.0)
             } else {
                 // Базовый штраф за доказанную синтетику + штраф за число нарушенных законов + доля смены
@@ -799,5 +808,115 @@ mod tests {
             "expected sustained anomaly confidence < 0.25, got {}",
             long_verdict.human_confidence
         );
+    }
+
+    #[test]
+    fn does_not_false_positive_on_high_sensitivity_mouse_with_in_place_clicks() {
+        // Регрессия по реальному кейсу коллеги: высокая чувствительность мыши (TP ~12..20 бит/с),
+        // живой профиль скорости и разброс кликов, но одно 8-бакетное окно с L/A=1.0196, TP=17.89
+        // и кликами на месте (mean_pre_click_hover_ms = 0.0).
+        let buckets: Vec<InputBucket> = (0..60)
+            .map(|i| {
+                let tp_offsets = [-3.0, 2.5, -1.5, 4.0, -2.0, 1.0, -3.5, 2.5];
+                let features = if (25..33).contains(&i) {
+                    KinematicFeatures {
+                        trajectory_count: 4,
+                        mean_throughput_bps: 17.89 + tp_offsets[i - 25],
+                        throughput_variance: 2.4 + (i % 3) as f64 * 0.4,
+                        mean_velocity_asymmetry: 0.30 + (i % 4) as f64 * 0.03,
+                        mean_straightness_ratio: 1.0196,
+                        mean_pre_click_hover_ms: 0.0,
+                        approach_angle_alignment: 0.70 + (i % 3) as f64 * 0.03,
+                    }
+                } else {
+                    KinematicFeatures {
+                        trajectory_count: 4,
+                        mean_throughput_bps: 12.0 + (i % 5) as f64 * 2.0,
+                        throughput_variance: 2.8 + (i % 3) as f64 * 0.6,
+                        mean_velocity_asymmetry: 0.25 + (i % 4) as f64 * 0.04,
+                        mean_straightness_ratio: 1.04 + (i % 4) as f64 * 0.02,
+                        mean_pre_click_hover_ms: 55.0 + (i % 4) as f64 * 20.0,
+                        approach_angle_alignment: 0.65 + (i % 4) as f64 * 0.05,
+                    }
+                };
+                bucket(1000 + (i as i64) * 10, features)
+            })
+            .collect();
+
+        let seg = ActivitySegment {
+            start: ts(1000),
+            end: ts(1600),
+            is_idle: false,
+            context: None,
+            category: ActivityCategory::DeepWork { project: None },
+            buckets,
+        };
+
+        let verdict = FittsKinematicDetector::default()
+            .evaluate(&[seg])
+            .expect("verdict must be produced");
+
+        assert_eq!(verdict.human_confidence, 1.0);
+        assert!(verdict.flags.is_empty());
+    }
+
+    #[test]
+    fn brief_two_flag_blip_scales_smoothly_while_real_takeover_collapses() {
+        let eval_with_bot_count = |bot_count: usize| -> DetectorVerdict {
+            let buckets: Vec<InputBucket> = (0..200)
+                .map(|i| {
+                    let features = if i >= 50 && i < 50 + bot_count {
+                        // 2 независимых флага: replay_zero_tp_variance + unaligned_click_scatter
+                        KinematicFeatures {
+                            trajectory_count: 4,
+                            mean_throughput_bps: 4.3,
+                            throughput_variance: 0.005,
+                            mean_velocity_asymmetry: 0.32,
+                            mean_straightness_ratio: 1.08,
+                            mean_pre_click_hover_ms: 75.0,
+                            approach_angle_alignment: 0.0,
+                        }
+                    } else {
+                        human_features(i)
+                    };
+                    bucket(1000 + (i as i64) * 10, features)
+                })
+                .collect();
+
+            let seg = ActivitySegment {
+                start: ts(1000),
+                end: ts(3000),
+                is_idle: false,
+                context: None,
+                category: ActivityCategory::DeepWork { project: None },
+                buckets,
+            };
+
+            FittsKinematicDetector::default()
+                .evaluate(&[seg])
+                .expect("verdict must be produced")
+        };
+
+        // Короткий эпизод (8 бакетов в смене из 200; из-за скользящего окна заражено ~7.5%):
+        // флаги есть, но итоговая оценка не обваливается сразу до 15%
+        let blip = eval_with_bot_count(8);
+        assert!(!blip.flags.is_empty());
+        assert!(
+            blip.human_confidence > 0.35,
+            "expected brief blip confidence > 0.35, got {}",
+            blip.human_confidence
+        );
+
+        // Реальная подмена (35/200 = 17.5%): уверенность резко падает (< 0.15)
+        let takeover = eval_with_bot_count(35);
+        assert!(
+            takeover.human_confidence < 0.15,
+            "expected 17.5% takeover confidence < 0.15, got {}",
+            takeover.human_confidence
+        );
+
+        // Половина смены (100/200 = 50%): жёсткий 0.0
+        let half = eval_with_bot_count(100);
+        assert_eq!(half.human_confidence, 0.0);
     }
 }
