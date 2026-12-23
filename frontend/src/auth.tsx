@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { Clock3 } from "lucide-react";
 import { login, restoreSession } from "./api";
 import { getSessionStatus, setSession, subscribeSession } from "./session";
 
@@ -47,7 +48,12 @@ function LoginPage() {
     finally { setBusy(false); }
   }
   return <main className="mx-auto max-w-md px-6 py-20">
-    <header className="mb-10 text-4xl font-semibold tracking-tight text-accent">TimeTracker</header>
+    <header className="mb-10 flex items-center gap-3 text-4xl font-semibold tracking-tight text-heading">
+      <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-heading text-white shadow-sm">
+        <Clock3 className="size-5" aria-hidden="true" />
+      </span>
+      TimeTracker
+    </header>
     <h1 className="mb-6 text-3xl font-semibold">Sign In</h1>
     <form onSubmit={submit} className="space-y-4">
       <label className="block">Username<input name="username" autoComplete="username" required maxLength={200} className="auth-input" /></label>
