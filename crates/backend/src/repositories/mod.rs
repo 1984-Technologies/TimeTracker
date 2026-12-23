@@ -64,6 +64,32 @@ pub trait UserActionRepository: Send + Sync {
         user_id: UserId,
         before: OffsetDateTime,
     ) -> Result<Vec<UserAction>, BackendError>;
+
+    async fn user_actions_page(
+        &self,
+        user_id: UserId,
+        range: TimeRange,
+        offset: u32,
+        limit: u32,
+    ) -> Result<(Vec<UserAction>, u32), BackendError> {
+        let mut actions = self.user_actions(user_id, range).await?;
+        let preceding = self.preceding_actions(user_id, range.start).await?;
+        let mut existing_ids = std::collections::HashSet::new();
+        actions.retain(|action| existing_ids.insert(action.id));
+        for action in preceding {
+            if existing_ids.insert(action.id) {
+                actions.push(action);
+            }
+        }
+        actions.sort_by(|a, b| a.occurred_at.cmp(&b.occurred_at).then(a.id.0.cmp(&b.id.0)));
+        let total = u32::try_from(actions.len()).unwrap_or(u32::MAX);
+        let items = actions
+            .into_iter()
+            .skip(offset as usize)
+            .take(limit as usize)
+            .collect();
+        Ok((items, total))
+    }
 }
 
 #[async_trait]

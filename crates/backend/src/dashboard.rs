@@ -218,6 +218,19 @@ impl DashboardService {
 
         Ok(actions)
     }
+
+    pub async fn user_actions_page(
+        &self,
+        user_id: UserId,
+        range: TimeRange,
+        offset: u32,
+        limit: u32,
+    ) -> Result<(Vec<UserAction>, u32), BackendError> {
+        range.validate()?;
+        self._actions
+            .user_actions_page(user_id, range, offset, limit)
+            .await
+    }
 }
 
 #[cfg(test)]
@@ -451,5 +464,63 @@ mod tests {
     #[test]
     fn test_preceding_actions_limit_constant() {
         assert_eq!(PRECEDING_ACTIONS_LIMIT, 10);
+    }
+
+    #[tokio::test]
+    async fn user_actions_page_matches_unpaginated_across_boundaries() {
+        let user = UserId(Uuid::new_v4());
+        let range = TimeRange {
+            start: OffsetDateTime::from_unix_timestamp(100).unwrap(),
+            end: OffsetDateTime::from_unix_timestamp(200).unwrap(),
+        };
+        let mut preceding = Vec::new();
+        for i in 0..8 {
+            preceding.push(create_test_action(
+                Uuid::from_u128(10 + i),
+                OffsetDateTime::from_unix_timestamp(50 + i as i64).unwrap(),
+            ));
+        }
+        let mut actions = Vec::new();
+        for i in 0..12 {
+            actions.push(create_test_action(
+                Uuid::from_u128(100 + i),
+                OffsetDateTime::from_unix_timestamp(100 + i as i64).unwrap(),
+            ));
+        }
+        // Duplicate an action inside in_range and another across preceding/in_range.
+        actions.push(actions[3].clone());
+        preceding.push(actions[0].clone());
+
+        let service = DashboardService::new(
+            Arc::new(MockUserRepository),
+            Arc::new(MockUserActionRepository { actions, preceding }),
+        );
+        let full = service.user_actions(user, range).await.unwrap();
+        assert_eq!(full.len(), 20);
+
+        for limit in [1_u32, 4, 7, 10, 50] {
+            let mut collected = Vec::new();
+            let mut offset = 0_u32;
+            loop {
+                let (page, total) = service
+                    .user_actions_page(user, range, offset, limit)
+                    .await
+                    .unwrap();
+                assert_eq!(total as usize, full.len());
+                if page.is_empty() {
+                    break;
+                }
+                offset += page.len() as u32;
+                collected.extend(page);
+            }
+            assert_eq!(collected, full, "mismatch for limit={limit}");
+
+            let (past_end, total) = service
+                .user_actions_page(user, range, full.len() as u32 + 5, limit)
+                .await
+                .unwrap();
+            assert!(past_end.is_empty());
+            assert_eq!(total as usize, full.len());
+        }
     }
 }

@@ -24,6 +24,9 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_user_time ON events(user_id, occurred_at, id);
 CREATE INDEX IF NOT EXISTS events_user_device_time ON events(user_id, device_id, occurred_at, id);
+CREATE INDEX IF NOT EXISTS events_action_user_time
+    ON events (user_id, occurred_at, id) INCLUDE (device_id)
+    WHERE action IS NOT NULL;
 
 -- Version 1 of the compact daily-work signal. Keep this function immutable: stored
 -- generated values must have the same meaning for old rows and new inserts.
