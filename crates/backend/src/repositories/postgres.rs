@@ -588,50 +588,28 @@ impl crate::analytics::TelemetrySource for PostgresTelemetrySource {
         // signals that affect session/idle state and heartbeat coverage.
         let mut rows = sqlx::query_as::<_, (uuid::Uuid, OffsetDateTime, String)>(
             r#"WITH candidates AS (
-                SELECT e.device_id, e.occurred_at, e.id, e.kind
+                SELECT e.device_id, e.occurred_at, e.id, e.work_signal
                 FROM devices d
                 CROSS JOIN LATERAL (
-                    SELECT device_id, occurred_at, id, payload->'kind' AS kind
+                    SELECT device_id, occurred_at, id, work_signal
                     FROM events
                     WHERE user_id = $1 AND device_id = d.id AND occurred_at < $2
-                      AND NOT (payload->'kind' ?| ARRAY['AdapterStatus', 'Heartbeat', 'SensorHeartbeat'])
-                      AND NOT (payload->'kind'->'Observation' ? 'MouseKeyboardActivitySummary')
+                      AND work_signal NOT IN ('heartbeat', 'ignored', 'input', 'empty_input')
                     ORDER BY occurred_at DESC, id DESC
                     LIMIT 20
                 ) e
                 WHERE d.user_id = $1 AND NOT (d.id = ANY($5))
                 UNION ALL
-                SELECT device_id, occurred_at, id, payload->'kind' AS kind
+                SELECT device_id, occurred_at, id, work_signal
                 FROM events
                 WHERE user_id = $1 AND occurred_at > $3 AND occurred_at <= $4
                   AND NOT (device_id = ANY($5))
-                  AND (occurred_at >= $2 OR payload->'kind' ?| ARRAY['Heartbeat', 'SensorHeartbeat'])
-            ), signals AS (
-                SELECT device_id, occurred_at, id, CASE
-                    WHEN kind ?| ARRAY['Heartbeat', 'SensorHeartbeat'] THEN 'heartbeat'
-                    WHEN kind ? 'CollectorStopped'
-                      OR kind #>> '{Observation,SystemSleepChanged,sleeping}' = 'true' THEN 'stop'
-                    WHEN kind ? 'CollectorStarted'
-                      OR kind->'Observation' ?| ARRAY[
-                          'SystemSleepChanged', 'FocusedApplicationChanged',
-                          'ActiveBrowserTabChanged', 'ActiveBrowserTabTitleChanged', 'BrowserWindowFocusChanged'
-                      ] THEN 'start'
-                    WHEN kind #>> '{Observation,IdleChanged,idle}' = 'true' THEN 'idle'
-                    WHEN kind #>> '{Observation,IdleChanged,idle}' = 'false' THEN 'active'
-                    WHEN kind->'Observation' ? 'MouseKeyboardActivitySummary' THEN
-                        CASE
-                            WHEN (kind #>> '{Observation,MouseKeyboardActivitySummary,keypress_count}')::numeric > 0
-                              OR (kind #>> '{Observation,MouseKeyboardActivitySummary,mouse_click_count}')::numeric > 0
-                              OR (kind #>> '{Observation,MouseKeyboardActivitySummary,mouse_move_count}')::numeric > 0
-                              OR COALESCE(kind #> '{Observation,MouseKeyboardActivitySummary,kinematics}', 'null'::jsonb) <> 'null'::jsonb
-                            THEN 'input'
-                            WHEN occurred_at = $2 THEN 'empty_input'
-                        END
-                END AS signal
-                FROM candidates
+                  AND work_signal IN ('heartbeat', 'start', 'stop', 'idle', 'active', 'input', 'empty_input')
+                  AND (occurred_at >= $2 OR work_signal = 'heartbeat')
             )
-            SELECT device_id, occurred_at, signal FROM signals
-            WHERE signal IS NOT NULL
+            SELECT device_id, occurred_at, work_signal FROM candidates
+            WHERE work_signal NOT IN ('other', 'ignored')
+              AND (work_signal <> 'empty_input' OR occurred_at = $2)
             ORDER BY occurred_at, id"#,
         )
         .bind(user_id.0)

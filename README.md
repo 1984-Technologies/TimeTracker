@@ -36,6 +36,12 @@ HTTP_BIND_ADDR=0.0.0.0:8080
 The client reads `GRPC_SERVER_ADDR` for the upload server address (default:
 `127.0.0.1:50051`).
 
+The backend applies `crates/backend/schema.sql` at startup. On an existing database,
+the compact daily-work signal migration adds a stored generated column and indexes;
+PostgreSQL must rewrite the events table and may block writes while it does so.
+Back up the database and allow a maintenance window before the first startup with
+this schema. Existing events are preserved, and the migration can be rerun.
+
 ## Windows desktop adapters
 
 `timetracker_client::adapters::windows::default_adapters()` returns five

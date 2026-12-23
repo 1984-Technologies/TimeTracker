@@ -532,6 +532,24 @@ async fn postgres_analytics_reconstructs_timeline_and_reads_input_summaries() {
         kind,
     });
     events_repo.insert_batch(user, &later_events).await.unwrap();
+    let empty_signal: String =
+        sqlx::query_scalar("SELECT work_signal FROM events WHERE device_id = $1 AND id = $2")
+            .bind(device.0)
+            .bind(later_events[0].id.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let input_signal: String =
+        sqlx::query_scalar("SELECT work_signal FROM events WHERE device_id = $1 AND id = $2")
+            .bind(device.0)
+            .bind(later_events[1].id.0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (empty_signal.as_str(), input_signal.as_str()),
+        ("empty_input", "input")
+    );
     let end = base + time::Duration::seconds(180);
     let report = dashboard
         .user_analytics(user, TimeRange { start: base, end }, ClassifierMode::Rules)
