@@ -23,8 +23,8 @@ fi
 export IMAGE_SHA="$image_sha" IMAGE_OWNER="$image_owner" CADDY_NETWORK="$caddy_network"
 compose=(docker compose --env-file production.env -f compose.production.yaml)
 "${compose[@]}" config --quiet
-# Pull both application images before restarting any running service.
-"${compose[@]}" pull
+# The worker loads every image over SSH before this script runs.
+"${compose[@]}" config --images | xargs docker image inspect > /dev/null
 if docker container inspect timetracker-server > /dev/null 2>&1; then
   # This is the obsolete standalone demo container, not a Compose service name.
   docker rm -f timetracker-server
@@ -34,7 +34,7 @@ if [[ -f release.env ]]; then
 fi
 printf 'IMAGE_SHA=%s\nIMAGE_OWNER=%s\nCADDY_NETWORK=%s\n' \
   "$IMAGE_SHA" "$IMAGE_OWNER" "$CADDY_NETWORK" > release.env
-"${compose[@]}" up -d --no-build --wait --wait-timeout 180
+"${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 180
 echo "Started PostgreSQL, server, and dashboard at commit $IMAGE_SHA."
 echo "Dashboard: https://shiroforbes.ru:22239"
 echo "Caddy upstream: h2c://timetracker-server:8080 on network $CADDY_NETWORK"

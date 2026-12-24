@@ -45,9 +45,8 @@ jobs:
           [[ -n "$ci" ]] || { echo "CI has not passed for $sha yet." >&2; exit 1; }
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ steps.version.outputs.sha }}
       - name: Deploy over SSH
+        shell: bash
         env:
           DEPLOY_HOST: ${{ vars.DEPLOY_HOST || '178.250.243.28' }}
           DEPLOY_USER: ${{ vars.DEPLOY_USER || 'root' }}
@@ -64,6 +63,14 @@ jobs:
           : "${SSH_PRIVATE_KEY:?Set the production secret DEPLOY_SSH_KEY}"
           : "${SSH_KNOWN_HOSTS:?Set the production secret DEPLOY_KNOWN_HOSTS}"
           [[ "$DEPLOY_DIRECTORY" =~ ^[a-zA-Z0-9_./-]+$ ]] || { echo "Invalid deployment directory." >&2; exit 1; }
+          images=(
+            "ghcr.io/${IMAGE_OWNER,,}/timetracker-server:sha-$IMAGE_SHA"
+            "ghcr.io/${IMAGE_OWNER,,}/timetracker-dashboard:sha-$IMAGE_SHA"
+            postgres:16-alpine
+          )
+          for image in "${images[@]}"; do
+            docker pull --platform linux/amd64 "$image"
+          done
           umask 077
           printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/deploy_key"
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
@@ -78,6 +85,7 @@ jobs:
           printf -v directory '%q' "$DEPLOY_DIRECTORY"
           ssh "${options[@]}" -p "$DEPLOY_PORT" "$target" "mkdir -p -- $directory"
           scp "${options[@]}" -P "$DEPLOY_PORT" compose.production.yaml "$target:$DEPLOY_DIRECTORY/compose.production.yaml"
+          docker save "${images[@]}" | gzip | ssh "${options[@]}" -p "$DEPLOY_PORT" "$target" 'docker load'
           printf -v arguments ' %q' "$DEPLOY_DIRECTORY" "$IMAGE_SHA" "${IMAGE_OWNER,,}" "$CADDY_NETWORK"
           ssh "${options[@]}" -p "$DEPLOY_PORT" "$target" "bash -s --$arguments" < .github/deploy/deploy-server.sh
           curl --fail --silent --show-error --max-time 20 https://shiroforbes.ru:22239/backend/health
