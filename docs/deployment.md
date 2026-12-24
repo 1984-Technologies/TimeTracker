@@ -126,7 +126,8 @@ workflow token handles publishing. See [GitHub's package visibility documentatio
 
 Once SSH, the shared network, and Caddy are configured, click **Run workflow**.
 The worker downloads the selected server/dashboard images and PostgreSQL, then
-streams a compressed Docker image archive to the VPS over SSH. It copies
+uploads a compressed Docker image archive to the VPS over SCP and loads it from
+the completed file. Upload and import have separate time limits. It copies
 `compose.production.yaml` into `~/TimeTracker`, loads the images, starts the stack
 with image pulling disabled, waits for container health, and checks the public API
 through Caddy. The VPS needs no registry access or external DNS lookups for image
