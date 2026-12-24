@@ -286,11 +286,20 @@ fn has_overlapping_bucket(
     segment: &ActivitySegment,
     t0: OffsetDateTime,
     t1: OffsetDateTime,
+    buckets_sorted: bool,
 ) -> bool {
-    segment
-        .buckets
-        .iter()
-        .any(|bucket| bucket.occurred_at > t0 && bucket.occurred_at <= t1)
+    if buckets_sorted {
+        let idx = segment.buckets.partition_point(|b| b.occurred_at <= t0);
+        segment
+            .buckets
+            .get(idx)
+            .is_some_and(|b| b.occurred_at <= t1)
+    } else {
+        segment
+            .buckets
+            .iter()
+            .any(|bucket| bucket.occurred_at > t0 && bucket.occurred_at <= t1)
+    }
 }
 
 /// Объединяет независимые per-device таймлайны в единый пользовательский таймлайн
@@ -315,6 +324,19 @@ pub(super) fn merge_device_timelines_with_sources(
         );
     }
 
+    let timelines_sorted = device_timelines.iter().all(|timeline| {
+        timeline
+            .windows(2)
+            .all(|w| w[0].start <= w[0].end && w[0].end <= w[1].start)
+    });
+    let buckets_sorted = device_timelines.iter().all(|timeline| {
+        timeline.iter().all(|seg| {
+            seg.buckets
+                .windows(2)
+                .all(|w| w[0].occurred_at <= w[1].occurred_at)
+        })
+    });
+
     let mut boundaries: Vec<OffsetDateTime> = device_timelines
         .iter()
         .flat_map(|segments| segments.iter().flat_map(|seg| [seg.start, seg.end]))
@@ -324,6 +346,7 @@ pub(super) fn merge_device_timelines_with_sources(
 
     let mut merged: Vec<ActivitySegment> = Vec::new();
     let mut sources = Vec::new();
+    let mut cursors = vec![0usize; device_timelines.len()];
 
     for window in boundaries.windows(2) {
         let t0 = window[0];
@@ -336,18 +359,42 @@ pub(super) fn merge_device_timelines_with_sources(
         let mut source = 0;
         let mut winner_key: Option<(bool, u8, bool)> = None;
 
-        for (device_index, timeline) in device_timelines.iter().enumerate() {
-            for seg in *timeline {
-                if seg.start <= t0 && seg.end >= t1 {
+        if timelines_sorted {
+            for (device_index, timeline) in device_timelines.iter().enumerate() {
+                let cursor = &mut cursors[device_index];
+                while *cursor < timeline.len() && timeline[*cursor].end <= t0 {
+                    *cursor += 1;
+                }
+                if let Some(seg) = timeline.get(*cursor)
+                    && seg.start <= t0
+                    && seg.end >= t1
+                {
                     let key = (
                         !seg.is_idle,
                         category_rank(&seg.category),
-                        has_overlapping_bucket(seg, t0, t1),
+                        has_overlapping_bucket(seg, t0, t1, buckets_sorted),
                     );
                     if winner_key.is_none_or(|best| key > best) {
                         winner = Some(seg);
                         source = device_index;
                         winner_key = Some(key);
+                    }
+                }
+            }
+        } else {
+            for (device_index, timeline) in device_timelines.iter().enumerate() {
+                for seg in *timeline {
+                    if seg.start <= t0 && seg.end >= t1 {
+                        let key = (
+                            !seg.is_idle,
+                            category_rank(&seg.category),
+                            has_overlapping_bucket(seg, t0, t1, buckets_sorted),
+                        );
+                        if winner_key.is_none_or(|best| key > best) {
+                            winner = Some(seg);
+                            source = device_index;
+                            winner_key = Some(key);
+                        }
                     }
                 }
             }
@@ -843,5 +890,151 @@ mod tests {
         assert_eq!(merged[1].end, ts(90));
         assert!(!merged[1].is_idle);
         assert_eq!(merged[1].category, ActivityCategory::Distraction);
+    }
+
+    fn naive_merge_device_timelines_with_sources(
+        device_timelines: &[&[ActivitySegment]],
+    ) -> (Vec<ActivitySegment>, Vec<usize>) {
+        if device_timelines.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        if device_timelines.len() == 1 {
+            return (
+                device_timelines[0].to_vec(),
+                vec![0; device_timelines[0].len()],
+            );
+        }
+        let mut boundaries: Vec<OffsetDateTime> = device_timelines
+            .iter()
+            .flat_map(|segments| segments.iter().flat_map(|seg| [seg.start, seg.end]))
+            .collect();
+        boundaries.sort_unstable();
+        boundaries.dedup();
+        let mut merged: Vec<ActivitySegment> = Vec::new();
+        let mut sources = Vec::new();
+        for window in boundaries.windows(2) {
+            let t0 = window[0];
+            let t1 = window[1];
+            if t0 >= t1 {
+                continue;
+            }
+            let mut winner: Option<&ActivitySegment> = None;
+            let mut source = 0;
+            let mut winner_key: Option<(bool, u8, bool)> = None;
+            for (device_index, timeline) in device_timelines.iter().enumerate() {
+                for seg in *timeline {
+                    if seg.start <= t0 && seg.end >= t1 {
+                        let key = (
+                            !seg.is_idle,
+                            category_rank(&seg.category),
+                            has_overlapping_bucket(seg, t0, t1, false),
+                        );
+                        if winner_key.is_none_or(|best| key > best) {
+                            winner = Some(seg);
+                            source = device_index;
+                            winner_key = Some(key);
+                        }
+                    }
+                }
+            }
+            let Some(winner) = winner else {
+                continue;
+            };
+            if let Some(last) = merged.last_mut()
+                && sources.last() == Some(&source)
+                && last.end == t0
+                && last.is_idle == winner.is_idle
+                && last.context == winner.context
+                && last.category == winner.category
+            {
+                last.end = t1;
+            } else {
+                sources.push(source);
+                merged.push(ActivitySegment {
+                    start: t0,
+                    end: t1,
+                    is_idle: winner.is_idle,
+                    context: winner.context.clone(),
+                    category: winner.category.clone(),
+                    buckets: Vec::new(),
+                });
+            }
+        }
+        (merged, sources)
+    }
+
+    #[test]
+    fn merge_device_timelines_matches_naive_reference_with_buckets_and_gaps() {
+        let mk_seg =
+            |start: i64, end: i64, is_idle: bool, category: ActivityCategory, bucket_ts: &[i64]| {
+                ActivitySegment {
+                    start: ts(start),
+                    end: ts(end),
+                    is_idle,
+                    context: Some(WorkContext {
+                        app_id: "app".to_owned(),
+                        window_title: None,
+                        browser_domain: None,
+                        browser_title: None,
+                        browser_window_id: None,
+                        browser_tab_id: None,
+                        tab_observation: None,
+                        embedding_gemma_2: Default::default(),
+                    }),
+                    category,
+                    buckets: bucket_ts
+                        .iter()
+                        .map(|&t| InputBucket {
+                            occurred_at: ts(t),
+                            duration: Duration::from_secs(10),
+                            keypress_count: 1,
+                            mouse_click_count: 0,
+                            mouse_move_count: 0,
+                            kinematics: None,
+                        })
+                        .collect(),
+                }
+            };
+
+        let dev1 = [
+            mk_seg(0, 30, false, ActivityCategory::Communication, &[10, 25]),
+            mk_seg(40, 80, true, ActivityCategory::Uncategorized, &[]),
+            mk_seg(
+                80,
+                120,
+                false,
+                ActivityCategory::DeepWork {
+                    project: Some("P".into()),
+                },
+                &[95],
+            ),
+        ];
+        let dev2 = [
+            mk_seg(10, 50, false, ActivityCategory::Communication, &[35]),
+            mk_seg(
+                60,
+                90,
+                false,
+                ActivityCategory::DeepWork { project: None },
+                &[70],
+            ),
+            mk_seg(
+                90,
+                110,
+                false,
+                ActivityCategory::DeepWork {
+                    project: Some("P".into()),
+                },
+                &[100],
+            ),
+        ];
+        let dev3 = [
+            mk_seg(20, 60, false, ActivityCategory::Distraction, &[25]),
+            mk_seg(100, 130, false, ActivityCategory::Uncategorized, &[]),
+        ];
+
+        let actual = merge_device_timelines_with_sources(&[&dev1, &dev2, &dev3]);
+        let expected = naive_merge_device_timelines_with_sources(&[&dev1, &dev2, &dev3]);
+        assert_eq!(actual, expected);
     }
 }

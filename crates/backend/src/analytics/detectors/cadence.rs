@@ -103,6 +103,13 @@ impl BucketCadenceDetector {
             return Vec::new();
         }
 
+        let mut real_input_times: Vec<time::OffsetDateTime> = buckets
+            .iter()
+            .filter(|b| b.keypress_count > 0 || b.mouse_click_count > 0)
+            .map(|b| b.occurred_at)
+            .collect();
+        real_input_times.sort_unstable();
+
         let mut raw_flags = Vec::new();
 
         for window in mouse_only.windows(win_size) {
@@ -131,11 +138,8 @@ impl BucketCadenceDetector {
 
             // Если внутри интервала между пульсами были реальные нажатия клавиш или клики,
             // это естественные паузы между набором текста, а не изолированный джиггер.
-            let has_real_input_inside = buckets.iter().any(|b| {
-                b.occurred_at >= first
-                    && b.occurred_at <= last
-                    && (b.keypress_count > 0 || b.mouse_click_count > 0)
-            });
+            let idx = real_input_times.partition_point(|&t| t < first);
+            let has_real_input_inside = real_input_times.get(idx).is_some_and(|&t| t <= last);
             if has_real_input_inside {
                 continue;
             }
@@ -560,5 +564,58 @@ mod tests {
                 .iter()
                 .any(|f| f.code == "uniform_synthetic_motion")
         );
+    }
+
+    #[test]
+    fn periodic_jiggler_respects_real_input_at_window_boundaries() {
+        let jiggler_buckets = |extra: Option<i64>| {
+            let mut buckets: Vec<InputBucket> = (0..5)
+                .map(|i| InputBucket {
+                    occurred_at: ts(1000 + i * 60),
+                    duration: Duration::from_secs(10),
+                    keypress_count: 0,
+                    mouse_click_count: 0,
+                    mouse_move_count: 5,
+                    kinematics: None,
+                })
+                .collect();
+            if let Some(t) = extra {
+                buckets.push(InputBucket {
+                    occurred_at: ts(t),
+                    duration: Duration::from_secs(10),
+                    keypress_count: 1,
+                    mouse_click_count: 0,
+                    mouse_move_count: 0,
+                    kinematics: None,
+                });
+                buckets.sort_by_key(|b| b.occurred_at);
+            }
+            buckets
+        };
+
+        // Outside the [1000, 1240] pulse window => still flagged as jiggler.
+        let outside = BucketCadenceDetector::default()
+            .evaluate(&[make_segment(jiggler_buckets(Some(999)))])
+            .unwrap();
+        assert!(
+            outside
+                .flags
+                .iter()
+                .any(|f| f.code == "periodic_mouse_jiggler")
+        );
+
+        // At exact start, middle, and exact end of [1000, 1240] => suppressed.
+        for t in [1000, 1120, 1240] {
+            let verdict = BucketCadenceDetector::default()
+                .evaluate(&[make_segment(jiggler_buckets(Some(t)))])
+                .unwrap();
+            assert!(
+                !verdict
+                    .flags
+                    .iter()
+                    .any(|f| f.code == "periodic_mouse_jiggler"),
+                "expected jiggler suppressed for real input at t={t}"
+            );
+        }
     }
 }

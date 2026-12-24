@@ -819,3 +819,171 @@ async fn postgres_tab_corrections_are_scoped_persisted_and_undoable() {
         .unwrap();
     assert_eq!(report.communication_ms, 10_000);
 }
+
+#[tokio::test]
+#[ignore = "requires an isolated TEST_DATABASE_URL"]
+async fn postgres_user_actions_page_matches_unpaginated_and_fetch_stream_warmup() {
+    use timetracker_backend::analytics::TelemetrySource;
+
+    let _guard = DB_TEST_LOCK.lock().await;
+    let pool = connect_and_init().await;
+    let user = UserId(Uuid::new_v4());
+    let dev_a = DeviceId(Uuid::new_v4());
+    let dev_b = DeviceId(Uuid::new_v4());
+    sqlx::query("INSERT INTO users (id, name) VALUES ($1, 'Pagination Test')")
+        .bind(user.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for dev in [dev_a, dev_b] {
+        sqlx::query("INSERT INTO devices (id, user_id, credential_hash) VALUES ($1, $2, $3)")
+            .bind(dev.0)
+            .bind(user.0)
+            .bind(sample_hash('c'))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    let start = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
+    let end = start + time::Duration::seconds(500);
+    let mut batch = Vec::new();
+    // 16 preceding actions across both devices (more than PRECEDING_ACTIONS_LIMIT = 10),
+    // including equal timestamps and ignored/heartbeat/input events for warmup checks.
+    for i in 0..16_i64 {
+        let occurred_at = start - time::Duration::seconds(100 - (i / 2) * 5);
+        let device_id = if i % 2 == 0 { dev_a } else { dev_b };
+        batch.push(Event {
+            id: EventId(Uuid::new_v4()),
+            device_id,
+            occurred_at,
+            kind: if i % 4 == 0 {
+                EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                    app_id: format!("app-{i}"),
+                    title: Some(format!("title-{i}")),
+                    embedding_gemma_2: vec![],
+                })
+            } else {
+                EventKind::Heartbeat
+            },
+        });
+    }
+    // 1 preceding AdapterStatus (must be skipped by fetch_stream) and 1 preceding input summary
+    // (must be excluded from state warmup).
+    batch.push(Event {
+        id: EventId(Uuid::new_v4()),
+        device_id: dev_a,
+        occurred_at: start - time::Duration::seconds(1),
+        kind: EventKind::AdapterStatus {
+            adapter_id: "browser".into(),
+            observation_type: ObservationType::BrowserActivity,
+            status: AdapterStatus::Available,
+        },
+    });
+    batch.push(Event {
+        id: EventId(Uuid::new_v4()),
+        device_id: dev_a,
+        occurred_at: start - time::Duration::seconds(2),
+        kind: EventKind::Observation(ObservationKind::MouseKeyboardActivitySummary {
+            keypress_count: 5,
+            mouse_click_count: 1,
+            mouse_move_count: 10,
+            window_duration_ms: 10_000,
+            kinematics: None,
+        }),
+    });
+    // 26 in-range events across both devices, including equal timestamps and AdapterStatus.
+    for i in 0..26_i64 {
+        let occurred_at = start + time::Duration::seconds((i / 2) * 10);
+        let device_id = if i % 2 == 0 { dev_a } else { dev_b };
+        let kind = match i % 5 {
+            0 => EventKind::Observation(ObservationKind::FocusedApplicationChanged {
+                app_id: "jetbrains-rustrover".into(),
+                title: Some(format!("TimeTracker – file_{i}.rs")),
+                embedding_gemma_2: vec![],
+            }),
+            1 => EventKind::AdapterStatus {
+                adapter_id: "browser".into(),
+                observation_type: ObservationType::BrowserActivity,
+                status: AdapterStatus::Available,
+            },
+            _ => EventKind::Heartbeat,
+        };
+        batch.push(Event {
+            id: EventId(Uuid::new_v4()),
+            device_id,
+            occurred_at,
+            kind,
+        });
+    }
+
+    PostgresEventRepository(pool.clone())
+        .insert_batch(user, &batch)
+        .await
+        .unwrap();
+
+    let repo = PostgresUserActionRepository(pool.clone());
+    let range = TimeRange { start, end };
+    let mut expected = repo.user_actions(user, range).await.unwrap();
+    let preceding = repo.preceding_actions(user, start).await.unwrap();
+    let mut seen = std::collections::HashSet::new();
+    expected.retain(|a| seen.insert(a.id));
+    for a in preceding {
+        if seen.insert(a.id) {
+            expected.push(a);
+        }
+    }
+    expected.sort_by(|a, b| a.occurred_at.cmp(&b.occurred_at).then(a.id.0.cmp(&b.id.0)));
+
+    for limit in [4_u32, 10, 100] {
+        let mut collected = Vec::new();
+        let mut offset = 0_u32;
+        loop {
+            let (page, total) = repo
+                .user_actions_page(user, range, offset, limit)
+                .await
+                .unwrap();
+            assert_eq!(total as usize, expected.len());
+            if page.is_empty() {
+                break;
+            }
+            offset += page.len() as u32;
+            collected.extend(page);
+        }
+        assert_eq!(collected, expected, "pagination mismatch for limit={limit}");
+
+        let (past_end, total) = repo
+            .user_actions_page(user, range, expected.len() as u32 + 10, limit)
+            .await
+            .unwrap();
+        assert!(past_end.is_empty());
+        assert_eq!(total as usize, expected.len());
+    }
+
+    // Verify fetch_stream returns identical warmup & in-range events compared to the old semantics.
+    let source = PostgresTelemetrySource::new(pool);
+    let telemetry = source.fetch_stream(user, start, end).await.unwrap();
+    assert!(!telemetry.is_empty());
+    let focus_before_start = telemetry
+        .iter()
+        .filter(|e| {
+            e.occurred_at < start
+                && matches!(
+                    e.kind,
+                    timetracker_backend::analytics::TelemetryKind::WindowFocus { .. }
+                )
+        })
+        .count();
+    assert_eq!(focus_before_start, 4);
+    let inputs_before_start = telemetry
+        .iter()
+        .filter(|e| {
+            e.occurred_at < start
+                && matches!(
+                    e.kind,
+                    timetracker_backend::analytics::TelemetryKind::InputSummary(_)
+                )
+        })
+        .count();
+    assert_eq!(inputs_before_start, 0);
+}

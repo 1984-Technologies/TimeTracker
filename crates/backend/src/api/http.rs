@@ -269,17 +269,12 @@ async fn user_actions(
         end: query.end,
     };
 
-    let actions = dashboard.user_actions(user_id, range).await?;
-
-    let total = actions.len() as u32;
-    let paginated: Vec<_> = actions
-        .into_iter()
-        .skip(query.offset as usize)
-        .take(query.limit as usize)
-        .collect();
+    let (items, total) = dashboard
+        .user_actions_page(user_id, range, query.offset, query.limit)
+        .await?;
 
     Ok(Json(PaginatedResponse {
-        items: paginated,
+        items,
         total,
         limit: query.limit,
         offset: query.offset,

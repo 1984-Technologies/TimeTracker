@@ -53,6 +53,10 @@ pub fn compute_project_distributions(
         return Vec::new();
     }
 
+    let anchors_monotonic = anchors
+        .windows(2)
+        .all(|w| w[0].start <= w[1].start && w[0].end <= w[1].end);
+
     #[derive(Default)]
     struct ProjectAcc {
         direct_ms: f64,
@@ -91,8 +95,19 @@ pub fn compute_project_distributions(
                     0.60
                 };
 
-                let prev_anchor = anchors.iter().rfind(|a| a.end <= seg.start);
-                let next_anchor = anchors.iter().find(|a| a.start >= seg.end);
+                let (prev_anchor, next_anchor) = if anchors_monotonic {
+                    let prev_idx = anchors.partition_point(|a| a.end <= seg.start);
+                    let next_idx = anchors.partition_point(|a| a.start < seg.end);
+                    (
+                        prev_idx.checked_sub(1).map(|i| &anchors[i]),
+                        anchors.get(next_idx),
+                    )
+                } else {
+                    (
+                        anchors.iter().rfind(|a| a.end <= seg.start),
+                        anchors.iter().find(|a| a.start >= seg.end),
+                    )
+                };
 
                 let mut weights: HashMap<&str, f64> = HashMap::new();
                 if let Some(prev) = prev_anchor {
@@ -217,6 +232,10 @@ pub fn compute_task_distributions(
         return Vec::new();
     }
 
+    let anchors_monotonic = anchors
+        .windows(2)
+        .all(|w| w[0].start <= w[1].start && w[0].end <= w[1].end);
+
     #[derive(Default)]
     struct TaskAcc {
         direct_ms: f64,
@@ -259,8 +278,19 @@ pub fn compute_task_distributions(
             _ => None,
         };
 
-        let prev_anchor = anchors.iter().rfind(|a| a.end <= seg.start);
-        let next_anchor = anchors.iter().find(|a| a.start >= seg.end);
+        let (prev_anchor, next_anchor) = if anchors_monotonic {
+            let prev_idx = anchors.partition_point(|a| a.end <= seg.start);
+            let next_idx = anchors.partition_point(|a| a.start < seg.end);
+            (
+                prev_idx.checked_sub(1).map(|i| &anchors[i]),
+                anchors.get(next_idx),
+            )
+        } else {
+            (
+                anchors.iter().rfind(|a| a.end <= seg.start),
+                anchors.iter().find(|a| a.start >= seg.end),
+            )
+        };
 
         let mut weights: HashMap<&str, f64> = HashMap::new();
         for (anchor, dt) in [
@@ -607,26 +637,19 @@ pub fn compute_confidence_timeline(
         return Vec::new();
     }
 
-    let active_buckets: Vec<&InputBucket> = segments
+    let mut bucket_times: Vec<OffsetDateTime> = segments
         .iter()
         .filter(|seg| !seg.is_idle)
-        .flat_map(|seg| seg.buckets.iter())
+        .flat_map(|seg| seg.buckets.iter().map(|b| b.occurred_at))
         .collect();
 
-    if active_buckets.is_empty() {
+    if bucket_times.is_empty() {
         return Vec::new();
     }
 
-    let first_ts = active_buckets
-        .iter()
-        .map(|b| b.occurred_at)
-        .min()
-        .unwrap_or(range_start);
-    let last_ts = active_buckets
-        .iter()
-        .map(|b| b.occurred_at)
-        .max()
-        .unwrap_or(range_end);
+    bucket_times.sort_unstable();
+    let first_ts = bucket_times[0];
+    let last_ts = *bucket_times.last().unwrap();
 
     let span_secs = (last_ts - first_ts).whole_seconds().max(0);
     let step_secs = if span_secs <= 3_600 {
@@ -646,18 +669,19 @@ pub fn compute_confidence_timeline(
     let all_flags: Vec<&AnomalyFlag> = verdicts.iter().flat_map(|v| v.flags.iter()).collect();
     let mut timeline = Vec::new();
     let mut win_start = aligned_start;
+    let mut idx = bucket_times.partition_point(|&t| t < aligned_start);
 
     while win_start < range_end && win_start <= last_ts {
         let win_end = (win_start + step).min(range_end);
         let is_last = win_end == range_end;
 
-        let bucket_count = active_buckets
-            .iter()
-            .filter(|b| {
-                b.occurred_at >= win_start
-                    && (b.occurred_at < win_end || (is_last && b.occurred_at <= win_end))
-            })
-            .count();
+        let start_idx = idx;
+        while idx < bucket_times.len()
+            && (bucket_times[idx] < win_end || (is_last && bucket_times[idx] <= win_end))
+        {
+            idx += 1;
+        }
+        let bucket_count = idx - start_idx;
 
         if bucket_count > 0 {
             let mut codes = BTreeSet::new();
@@ -1335,5 +1359,102 @@ mod tests {
             .find(|d| d.task == "Docs: architecture.md")
             .expect("Docs: architecture.md task");
         assert_eq!(docs_md.source_kind, "source_file");
+    }
+
+    #[test]
+    fn distributions_and_confidence_timeline_handle_multi_day_gaps_and_inclusive_end() {
+        let day1 = ts(0);
+        let day10 = ts(10 * 86_400);
+        let end = day10 + time::Duration::seconds(600);
+
+        let mk_bucket = |t: OffsetDateTime| InputBucket {
+            occurred_at: t,
+            duration: std::time::Duration::from_secs(10),
+            keypress_count: 5,
+            mouse_click_count: 1,
+            mouse_move_count: 5,
+            kinematics: None,
+        };
+
+        let seg1 = ActivitySegment {
+            start: day1,
+            end: day1 + time::Duration::seconds(60),
+            is_idle: false,
+            context: Some(WorkContext {
+                app_id: "jetbrains-rustrover".to_owned(),
+                window_title: Some("Alpha – lib.rs".to_owned()),
+                browser_domain: None,
+                browser_title: None,
+                browser_window_id: None,
+                browser_tab_id: None,
+                tab_observation: None,
+                embedding_gemma_2: Default::default(),
+            }),
+            category: ActivityCategory::DeepWork {
+                project: Some("Alpha".to_owned()),
+            },
+            buckets: vec![mk_bucket(day1 + time::Duration::seconds(10))],
+        };
+        let seg_mid = ActivitySegment {
+            start: day1 + time::Duration::seconds(60),
+            end: day1 + time::Duration::seconds(120),
+            is_idle: false,
+            context: Some(WorkContext {
+                app_id: "org.kde.konsole".to_owned(),
+                window_title: Some("bash".to_owned()),
+                browser_domain: None,
+                browser_title: None,
+                browser_window_id: None,
+                browser_tab_id: None,
+                tab_observation: None,
+                embedding_gemma_2: Default::default(),
+            }),
+            category: ActivityCategory::Uncategorized,
+            buckets: vec![mk_bucket(day1 + time::Duration::seconds(90))],
+        };
+        let seg2 = ActivitySegment {
+            start: day10,
+            end,
+            is_idle: false,
+            context: Some(WorkContext {
+                app_id: "jetbrains-rustrover".to_owned(),
+                window_title: Some("Beta – main.rs".to_owned()),
+                browser_domain: None,
+                browser_title: None,
+                browser_window_id: None,
+                browser_tab_id: None,
+                tab_observation: None,
+                embedding_gemma_2: Default::default(),
+            }),
+            category: ActivityCategory::DeepWork {
+                project: Some("Beta".to_owned()),
+            },
+            buckets: vec![mk_bucket(end)], // exact inclusive end timestamp
+        };
+
+        let timeline = compute_confidence_timeline(
+            &[seg1.clone(), seg_mid.clone(), seg2.clone()],
+            &[],
+            day1,
+            end,
+        );
+        assert_eq!(timeline.len(), 2);
+        assert_eq!(timeline[0].bucket_count, 2);
+        assert_eq!(timeline[1].bucket_count, 1);
+        assert_eq!(timeline[1].end, end);
+
+        let proj_dists =
+            compute_project_distributions(&[seg1.clone(), seg_mid.clone(), seg2.clone()], 720_000);
+        assert_eq!(proj_dists.len(), 2);
+        let alpha = proj_dists.iter().find(|d| d.project == "Alpha").unwrap();
+        assert!(alpha.expected_duration_ms > alpha.direct_duration_ms);
+
+        let task_dists = compute_task_distributions(&[seg1, seg_mid, seg2], 720_000);
+        assert_eq!(task_dists.len(), 2);
+        let alpha_task = task_dists
+            .iter()
+            .find(|d| d.task == "Alpha: lib.rs")
+            .unwrap();
+        assert!(alpha_task.expected_duration_ms > alpha_task.direct_duration_ms);
     }
 }

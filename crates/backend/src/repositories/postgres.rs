@@ -253,6 +253,120 @@ impl UserActionRepository for PostgresUserActionRepository {
         Ok(sqlx::query_scalar::<_, Json<UserAction>>("SELECT action FROM events WHERE user_id = $1 AND occurred_at < $2 AND action IS NOT NULL ORDER BY occurred_at DESC, id DESC LIMIT $3")
             .bind(user_id.0).bind(before).bind(i64::from(crate::dashboard::PRECEDING_ACTIONS_LIMIT)).fetch_all(&self.0).await?.into_iter().map(|Json(action)| action).collect())
     }
+
+    async fn user_actions_page(
+        &self,
+        user_id: UserId,
+        range: TimeRange,
+        offset: u32,
+        limit: u32,
+    ) -> Result<(Vec<UserAction>, u32), BackendError> {
+        let offset_usize = offset as usize;
+        let limit_usize = limit as usize;
+        let preceding_limit = crate::dashboard::PRECEDING_ACTIONS_LIMIT as usize;
+
+        let preceding_fut = async {
+            if offset_usize >= preceding_limit {
+                let count: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(DISTINCT id) FROM ( \
+                         SELECT id \
+                         FROM events \
+                         WHERE user_id = $1 AND occurred_at < $2 AND action IS NOT NULL \
+                         ORDER BY occurred_at DESC, id DESC \
+                         LIMIT $3 \
+                     ) p",
+                )
+                .bind(user_id.0)
+                .bind(range.start)
+                .bind(i64::from(crate::dashboard::PRECEDING_ACTIONS_LIMIT))
+                .fetch_one(&self.0)
+                .await?;
+                Ok::<(Vec<UserAction>, usize), sqlx::Error>((Vec::new(), count.max(0) as usize))
+            } else {
+                let mut rows: Vec<UserAction> = sqlx::query_scalar::<_, Json<UserAction>>(
+                    "SELECT e.action \
+                     FROM ( \
+                         SELECT device_id, id, occurred_at \
+                         FROM events \
+                         WHERE user_id = $1 AND occurred_at < $2 AND action IS NOT NULL \
+                         ORDER BY occurred_at DESC, id DESC \
+                         LIMIT $3 \
+                     ) p \
+                     JOIN events e ON e.device_id = p.device_id AND e.id = p.id \
+                     ORDER BY p.occurred_at DESC, p.id DESC",
+                )
+                .bind(user_id.0)
+                .bind(range.start)
+                .bind(i64::from(crate::dashboard::PRECEDING_ACTIONS_LIMIT))
+                .fetch_all(&self.0)
+                .await?
+                .into_iter()
+                .map(|Json(action)| action)
+                .collect();
+                let mut seen = HashSet::new();
+                rows.retain(|action| seen.insert(action.id));
+                rows.sort_by(|a, b| a.occurred_at.cmp(&b.occurred_at).then(a.id.0.cmp(&b.id.0)));
+                let len = rows.len();
+                Ok((rows, len))
+            }
+        };
+
+        let in_range_count_fut = async {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) \
+                 FROM events \
+                 WHERE user_id = $1 AND occurred_at >= $2 AND occurred_at <= $3 AND action IS NOT NULL",
+            )
+            .bind(user_id.0)
+            .bind(range.start)
+            .bind(range.end)
+            .fetch_one(&self.0)
+            .await?;
+            Ok::<usize, sqlx::Error>(count.max(0) as usize)
+        };
+
+        let ((preceding_items, preceding_len), in_range_count) =
+            tokio::try_join!(preceding_fut, in_range_count_fut)?;
+
+        let total = u32::try_from(preceding_len.saturating_add(in_range_count)).unwrap_or(u32::MAX);
+
+        let mut items: Vec<UserAction> = preceding_items
+            .into_iter()
+            .skip(offset_usize)
+            .take(limit_usize)
+            .collect();
+        let remaining = limit_usize.saturating_sub(items.len());
+        if remaining > 0 {
+            let in_range_offset = offset_usize.saturating_sub(preceding_len);
+            if in_range_offset < in_range_count {
+                let page: Vec<UserAction> = sqlx::query_scalar::<_, Json<UserAction>>(
+                    "SELECT e.action \
+                     FROM ( \
+                         SELECT device_id, id, occurred_at \
+                         FROM events \
+                         WHERE user_id = $1 AND occurred_at >= $2 AND occurred_at <= $3 AND action IS NOT NULL \
+                         ORDER BY occurred_at ASC, id ASC \
+                         LIMIT $4 OFFSET $5 \
+                     ) page \
+                     JOIN events e ON e.device_id = page.device_id AND e.id = page.id \
+                     ORDER BY page.occurred_at ASC, page.id ASC",
+                )
+                .bind(user_id.0)
+                .bind(range.start)
+                .bind(range.end)
+                .bind(remaining as i64)
+                .bind(in_range_offset as i64)
+                .fetch_all(&self.0)
+                .await?
+                .into_iter()
+                .map(|Json(action)| action)
+                .collect();
+                items.extend(page);
+            }
+        }
+
+        Ok((items, total))
+    }
 }
 
 fn action(event: &Event) -> Option<UserAction> {
@@ -666,63 +780,57 @@ impl crate::analytics::TelemetrySource for PostgresTelemetrySource {
             |err: sqlx::Error| crate::analytics::AnalyticsError::Source(err.to_string());
 
         // 1. Загружаем последние значимые события состояния до `start` для каждого устройства отдельно
-        let mut preceding: Vec<Event> = sqlx::query_scalar::<_, Json<Event>>(
-            "SELECT payload FROM ( \
-                 SELECT payload, \
-                        occurred_at, \
-                        id, \
-                        ROW_NUMBER() OVER (PARTITION BY device_id ORDER BY occurred_at DESC, id DESC) AS rn \
+        let preceding_fut = sqlx::query_scalar::<_, Json<Event>>(
+            "SELECT e.payload \
+             FROM devices d \
+             CROSS JOIN LATERAL ( \
+                 SELECT payload, occurred_at, id \
                  FROM events \
                  WHERE user_id = $1 \
+                   AND device_id = d.id \
                    AND occurred_at < $2 \
-                   AND NOT (payload->'kind' ?| ARRAY['AdapterStatus', 'Heartbeat', 'SensorHeartbeat']) \
-                   AND NOT (payload->'kind'->'Observation' ? 'MouseKeyboardActivitySummary') \
-             ) ranked \
-             WHERE rn <= 20 \
-             ORDER BY occurred_at ASC, id ASC",
+                   AND work_signal NOT IN ('heartbeat', 'ignored', 'input', 'empty_input') \
+                 ORDER BY occurred_at DESC, id DESC \
+                 LIMIT 20 \
+             ) e \
+             WHERE d.user_id = $1 \
+             ORDER BY e.occurred_at ASC, e.id ASC",
         )
         .bind(user_id.0)
         .bind(start)
-        .fetch_all(&self.0)
-        .await
-        .map_err(map_db_err)?
-        .into_iter()
-        .map(|Json(event)| event)
-        .collect();
+        .fetch_all(&self.0);
 
-        let preceding_heartbeats: Vec<Json<Event>> = sqlx::query_scalar(
-            "SELECT payload FROM events
-             WHERE user_id = $1 AND occurred_at > $2 AND occurred_at < $3
-             AND (payload->'kind' ?| ARRAY['Heartbeat', 'SensorHeartbeat'])",
+        let preceding_heartbeats_fut = sqlx::query_scalar::<_, Json<Event>>(
+            "SELECT payload FROM events \
+             WHERE user_id = $1 AND occurred_at > $2 AND occurred_at < $3 \
+               AND work_signal = 'heartbeat'",
         )
         .bind(user_id.0)
         .bind(start - crate::analytics::HEARTBEAT_TIMEOUT)
         .bind(start)
-        .fetch_all(&self.0)
-        .await
-        .map_err(map_db_err)?;
-        preceding.extend(preceding_heartbeats.into_iter().map(|Json(event)| event));
+        .fetch_all(&self.0);
 
         // 2. Загружаем все события внутри целевого окна [start, end]
-        let in_range: Vec<Event> = sqlx::query_scalar::<_, Json<Event>>(
+        let in_range_fut = sqlx::query_scalar::<_, Json<Event>>(
             "SELECT payload FROM events \
              WHERE user_id = $1 AND occurred_at >= $2 AND occurred_at <= $3 \
+               AND work_signal <> 'ignored' \
              ORDER BY occurred_at ASC, id ASC",
         )
         .bind(user_id.0)
         .bind(start)
         .bind(end)
-        .fetch_all(&self.0)
-        .await
-        .map_err(map_db_err)?
-        .into_iter()
-        .map(|Json(event)| event)
-        .collect();
+        .fetch_all(&self.0);
+
+        let (preceding, preceding_heartbeats, in_range) =
+            tokio::try_join!(preceding_fut, preceding_heartbeats_fut, in_range_fut)
+                .map_err(map_db_err)?;
 
         let mut telemetry: Vec<_> = preceding
             .into_iter()
+            .chain(preceding_heartbeats)
             .chain(in_range)
-            .filter_map(map_event_to_telemetry)
+            .filter_map(|Json(event)| map_event_to_telemetry(event))
             .collect();
 
         telemetry.sort_by_key(|event| event.occurred_at);
