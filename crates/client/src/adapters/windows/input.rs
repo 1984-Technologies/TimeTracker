@@ -18,7 +18,7 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
-use super::{desktop_available, observation, send, stopped, unavailable};
+use super::{desktop_available, observation, pump_messages, send, stopped, unavailable};
 use crate::{
     ClientError,
     adapters::{AdapterOutput, DesktopAdapter},
@@ -161,20 +161,7 @@ impl Listener {
                         return;
                     }
                     let _ = ready_tx.send(Ok(()));
-                    let mut message = std::mem::zeroed();
-                    while !thread_stop.load(Ordering::Relaxed) {
-                        // Bound each batch so continuous input cannot delay shutdown.
-                        for _ in 0..64 {
-                            if PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE)
-                                == 0
-                            {
-                                break;
-                            }
-                            TranslateMessage(&message);
-                            DispatchMessageW(&message);
-                        }
-                        thread::sleep(Duration::from_millis(5));
-                    }
+                    pump_messages(&thread_stop);
                     UnhookWindowsHookEx(hook);
                 }
                 EVENTS.with(|events| *events.borrow_mut() = None);

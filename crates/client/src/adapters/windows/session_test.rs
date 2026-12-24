@@ -20,6 +20,27 @@ fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(Some(0)).collect()
 }
 
+fn create_test_window(title: &str, visible: bool) -> HWND {
+    let style = WS_OVERLAPPEDWINDOW | if visible { WS_VISIBLE } else { 0 };
+    // SAFETY: STATIC owns no Rust data and copies the window title during creation.
+    unsafe {
+        CreateWindowExW(
+            0,
+            wide("STATIC").as_ptr(),
+            wide(title).as_ptr(),
+            style,
+            100,
+            100,
+            480,
+            220,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    }
+}
+
 fn focus_test_window(window: HWND) {
     // SAFETY: the test thread owns this window. Temporarily sharing the current
     // foreground thread's input queue lets the test activate its window even
@@ -56,21 +77,14 @@ impl TestWindow {
             // SAFETY: the built-in STATIC class owns no Rust data; this thread
             // owns the window and pumps its messages until destruction.
             unsafe {
-                let window = CreateWindowExW(
-                    0,
-                    wide("STATIC").as_ptr(),
-                    wide("TimeTracker adapter test — initial").as_ptr(),
-                    WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                    100,
-                    100,
-                    480,
-                    220,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null(),
-                );
+                let window = create_test_window("TimeTracker adapter test — initial", true);
+                let brief_window =
+                    create_test_window("TimeTracker adapter test — brief focus", false);
                 assert!(!window.is_null(), "could not create test window");
+                assert!(
+                    !brief_window.is_null(),
+                    "could not create second test window"
+                );
                 focus_test_window(window);
                 ready.send(()).unwrap();
                 let mut message = std::mem::zeroed();
@@ -91,6 +105,10 @@ impl TestWindow {
                         Ok(Command::Stop) | Err(std_mpsc::TryRecvError::Disconnected) => break,
                         Ok(Command::Exercise) => {
                             exercised = true;
+                            ShowWindow(brief_window, SW_SHOWNOACTIVATE);
+                            focus_test_window(brief_window);
+                            assert_eq!(GetForegroundWindow(), brief_window);
+                            focus_test_window(window);
                             SetWindowTextW(
                                 window,
                                 wide("TimeTracker adapter test — changed заголовок").as_ptr(),
@@ -103,6 +121,7 @@ impl TestWindow {
                                 let mut rect = RECT::default();
                                 GetCursorPos(&mut old);
                                 GetWindowRect(window, &mut rect);
+                                SetCursorPos(rect.left + 20, rect.top + 60);
                                 SetCursorPos(
                                     (rect.left + rect.right) / 2,
                                     (rect.top + rect.bottom) / 2,
@@ -144,6 +163,7 @@ impl TestWindow {
                     }
                     thread::sleep(Duration::from_millis(5));
                 }
+                DestroyWindow(brief_window);
                 DestroyWindow(window);
             }
         });
@@ -171,12 +191,14 @@ async fn interactive_windows_session() {
     let window = TestWindow::new();
     let (output, mut events) = mpsc::channel(4096);
     let mut adapters = default_adapters().unwrap();
+    adapters[0] = Box::new(windows::FocusedApplicationAdapter::new(true));
     adapters[1] = Box::new(windows::IdleAdapter::new(Duration::from_secs(2)));
     let supervisor = CollectionSupervisor::start(adapters, output).await;
     let result = tokio::time::timeout(Duration::from_secs(45), async {
         let mut available = HashSet::new();
         let mut exercised = false;
         let mut initial = false;
+        let mut brief_focus = false;
         let mut changed = false;
         let mut idle = false;
         let mut active_again = false;
@@ -185,6 +207,7 @@ async fn interactive_windows_session() {
         let mut moved = false;
         while let Some(event) = events.recv().await {
             match event {
+                AdapterOutput::SensorHeartbeat(_) => {}
                 AdapterOutput::Status {
                     status: AdapterStatus::Available,
                     adapter_id,
@@ -205,6 +228,8 @@ async fn interactive_windows_session() {
                                 assert!(app_id.ends_with(".exe"));
                                 initial = true;
                             }
+                            brief_focus |=
+                                title.as_deref() == Some("TimeTracker adapter test — brief focus");
                             changed |= title.as_deref()
                                 == Some("TimeTracker adapter test — changed заголовок");
                         }
@@ -212,22 +237,48 @@ async fn interactive_windows_session() {
                             idle |= value;
                             active_again |= exercised && idle && !value;
                         }
-                        ObservationKind::KeyboardButtonPressed { key } => {
-                            keyboard |= exercised && key == VK_F24.to_string();
+                        ObservationKind::MouseKeyboardActivitySummary {
+                            keypress_count,
+                            mouse_click_count,
+                            mouse_move_count,
+                            ..
+                        } if exercised => {
+                            keyboard |= keypress_count > 0;
+                            clicked |= mouse_click_count > 0;
+                            moved |= mouse_move_count > 0;
                         }
-                        ObservationKind::MouseClicked { button, x, y } => {
-                            clicked |= exercised && button == "Left" && x.is_some() && y.is_some();
+                        ObservationKind::KeyboardButtonPressed { .. }
+                        | ObservationKind::MouseClicked { .. }
+                        | ObservationKind::MouseMoved { .. } => {
+                            panic!("raw input must stay inside the aggregator");
                         }
-                        ObservationKind::MouseMoved { .. } => moved |= exercised,
                         _ => {}
                     }
                 }
             }
-            if initial && idle && available.len() == 5 && !exercised {
+            if initial
+                && idle
+                && [
+                    "windows.keyboard",
+                    "windows.mouse-click",
+                    "windows.mouse-move",
+                ]
+                .iter()
+                .all(|id| available.contains(id))
+                && !exercised
+            {
                 window.commands.send(Command::Exercise).unwrap();
                 exercised = true;
             }
-            if initial && changed && idle && active_again && keyboard && clicked && moved {
+            if initial
+                && brief_focus
+                && changed
+                && idle
+                && active_again
+                && keyboard
+                && clicked
+                && moved
+            {
                 return;
             }
         }
@@ -238,5 +289,5 @@ async fn interactive_windows_session() {
         .await
         .unwrap()
         .unwrap();
-    result.expect("missing focus/title, idle transition, keyboard, click or movement observation");
+    result.expect("missing focus/title, idle transition or aggregated keyboard/mouse observation");
 }
