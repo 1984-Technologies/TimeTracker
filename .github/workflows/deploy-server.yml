@@ -20,7 +20,7 @@ jobs:
   deploy:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     environment:
       name: production
       url: https://shiroforbes.ru:22239
@@ -63,17 +63,6 @@ jobs:
           : "${SSH_PRIVATE_KEY:?Set the production secret DEPLOY_SSH_KEY}"
           : "${SSH_KNOWN_HOSTS:?Set the production secret DEPLOY_KNOWN_HOSTS}"
           [[ "$DEPLOY_DIRECTORY" =~ ^[a-zA-Z0-9_./-]+$ ]] || { echo "Invalid deployment directory." >&2; exit 1; }
-          images=(
-            "ghcr.io/${IMAGE_OWNER,,}/timetracker-server:sha-$IMAGE_SHA"
-            "ghcr.io/${IMAGE_OWNER,,}/timetracker-dashboard:sha-$IMAGE_SHA"
-            postgres:16-alpine
-          )
-          for image in "${images[@]}"; do
-            docker pull --platform linux/amd64 "$image"
-          done
-          archive="$RUNNER_TEMP/timetracker-images.tar.gz"
-          docker save "${images[@]}" | gzip -1 > "$archive"
-          ls -lh "$archive"
           umask 077
           printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/deploy_key"
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
@@ -87,13 +76,8 @@ jobs:
           target="$DEPLOY_USER@$DEPLOY_HOST"
           printf -v directory '%q' "$DEPLOY_DIRECTORY"
           ssh "${options[@]}" -p "$DEPLOY_PORT" "$target" "mkdir -p -- $directory"
-          timeout 30 ssh "${options[@]}" -p "$DEPLOY_PORT" "$target" "df -h -- $directory; docker version --format '{{.Server.Version}}'; docker ps --format 'table {{.Names}}\\t{{.Status}}'"
           scp "${options[@]}" -P "$DEPLOY_PORT" compose.production.yaml "$target:$DEPLOY_DIRECTORY/compose.production.yaml"
-          echo "Uploading image archive over SSH"
-          timeout 300 scp "${options[@]}" -P "$DEPLOY_PORT" "$archive" "$target:$DEPLOY_DIRECTORY/.deployment-images.tar.gz"
-          echo "Loading images on the server"
-          ssh "${options[@]}" -p "$DEPLOY_PORT" "$target" "timeout 180 docker load --input $directory/.deployment-images.tar.gz && rm -f -- $directory/.deployment-images.tar.gz"
           printf -v arguments ' %q' "$DEPLOY_DIRECTORY" "$IMAGE_SHA" "${IMAGE_OWNER,,}" "$CADDY_NETWORK"
-          ssh "${options[@]}" -p "$DEPLOY_PORT" "$target" "bash -s --$arguments" < .github/deploy/deploy-server.sh
+          ssh "${options[@]}" -p "$DEPLOY_PORT" "$target" "TIMETRACKER_PULL_IMAGES=1 bash -s --$arguments" < .github/deploy/deploy-server.sh
           curl --fail --silent --show-error --max-time 20 https://shiroforbes.ru:22239/backend/health
           printf 'Deployed `%s` to https://shiroforbes.ru:22239\n' "$IMAGE_SHA" >> "$GITHUB_STEP_SUMMARY"
