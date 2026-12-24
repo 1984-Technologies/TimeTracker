@@ -383,21 +383,21 @@ export function UserPage() {
                     zoomToActivity={dayFocus !== null}
                   />
                 )}
+              <Suspense
+                fallback={
+                  <div className="mb-6 overflow-hidden border-t border-black/10">
+                    <LoadingState label="Preparing application chart…" />
+                  </div>
+                }
+              >
+                <AppActivityChart
+                  activity={analytics.data.app_activity}
+                  rangeStart={appliedRange.start}
+                  rangeEnd={appliedRange.end}
+                />
+              </Suspense>
               </>
           )}
-          <Suspense
-            fallback={
-              <div className="mb-6 overflow-hidden border-t border-black/10">
-                <LoadingState label="Preparing application chart…" />
-              </div>
-            }
-          >
-            <AppActivityChart
-              activity={analytics.data?.app_activity}
-              rangeStart={appliedRange.start}
-              rangeEnd={appliedRange.end}
-            />
-          </Suspense>
           {analytics.isSuccess && <AnalyticsOverview report={analytics.data} />}
 
         </>

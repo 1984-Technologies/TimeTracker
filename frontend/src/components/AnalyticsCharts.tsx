@@ -399,7 +399,7 @@ export function AuthenticityCharts({
                                 Cursor movement patterns
                                 <InfoTooltip
                                     title="Cursor movement patterns"
-                                    text="Compares cursor trajectories against human motor-control physics (Fitts' Law). Real mouse and touchpad movements naturally land in the green zones; scripts and macros cluster in the amber zones."
+                                    text="Compares cursor trajectories against human motor-control physics (Fitts' Law). Real mouse and touchpad movements naturally land in the blue zones; scripts and macros cluster in the amber zones."
                                 />
                             </span>
                             <p className="mt-0.5 text-xs text-slate-400">

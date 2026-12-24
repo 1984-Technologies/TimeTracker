@@ -74,23 +74,8 @@ pub fn merge(intervals: &[ActivityInterval]) -> MergedTracks {
                 && bridge(p.end, app.start)
                 && app.end - app.start < Duration::seconds(5)
         });
-        if let Some(p) = apps.last_mut()
-            && bridge(p.end, app.start)
-        {
-            p.end = app.start;
-            if !p.hidden
-                && !app.hidden
-                && app.end - app.start
-                    < if brief {
-                        Duration::seconds(5)
-                    } else {
-                        Duration::milliseconds(1500)
-                    }
-            {
-                p.end = app.end;
-            } else {
-                app_join(&mut apps, app.clone());
-            }
+        if let Some(previous) = apps.last_mut().filter(|_| brief) {
+            previous.end = app.end;
         } else {
             app_join(&mut apps, app.clone());
         }
@@ -186,6 +171,37 @@ mod tests {
         assert_eq!(result.classes.len(), 1);
         assert_eq!(result.classes[0].label, ActivityLabel::DeepWork);
         assert_eq!(result.classes[0].end.unix_timestamp(), 20);
+    }
+    #[test]
+    fn folds_only_contiguous_visible_apps_shorter_than_five_seconds() {
+        let mut idle = interval(19, 20, "idle", ActivityLabel::Idle);
+        idle.is_idle = true;
+        let tracks = merge(&[
+            interval(0, 10, "editor", ActivityLabel::DeepWork),
+            interval(10, 14, "music", ActivityLabel::Distraction),
+            interval(14, 19, "chat", ActivityLabel::Communication),
+            idle,
+            interval(20, 21, "mail", ActivityLabel::Communication),
+            interval(22, 23, "browser", ActivityLabel::DeepWork),
+        ]);
+        assert_eq!(
+            tracks
+                .apps
+                .iter()
+                .map(|span| (
+                    span.app.as_deref(),
+                    span.start.unix_timestamp(),
+                    span.end.unix_timestamp()
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                (Some("editor"), 0, 14),
+                (Some("chat"), 14, 19),
+                (Some("idle"), 19, 20),
+                (Some("mail"), 20, 21),
+                (Some("browser"), 22, 23)
+            ]
+        );
     }
     #[test]
     fn preserves_long_gap_and_explicit_correction() {
