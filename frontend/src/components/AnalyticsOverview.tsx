@@ -163,44 +163,50 @@ export function AnalyticsConfidence({ report }: AnalyticsOverviewProps) {
     );
 }
 
+function SummaryPlaceholder({ className }: { className: string }) {
+    return <span aria-hidden="true" className={`inline-block h-[0.75em] max-w-full rounded bg-slate-200 align-middle motion-safe:animate-pulse ${className}`} />;
+}
+
 export function AnalyticsSummary({
     report,
     roleBenchmark,
-}: AnalyticsOverviewProps & { roleBenchmark?: RoleBenchmark | null }) {
+    benchmarkPending,
+}: { report?: AnalyticsReport; roleBenchmark?: RoleBenchmark | null; benchmarkPending?: boolean }) {
     const deepWorkShare =
-        report.active_work_ms > 0
+        report && report.active_work_ms > 0
             ? Math.round((report.deep_work_ms / report.active_work_ms) * 100)
             : 0;
 
-    const activeHours = report.active_work_ms / 3_600_000;
+    const activeHours = (report?.active_work_ms ?? 0) / 3_600_000;
     const switchesPerHour =
-        activeHours >= 0.05 ? report.context_switches / activeHours : null;
+        report && activeHours >= 0.05 ? report.context_switches / activeHours : null;
     const roundedSwitchesPerHour = switchesPerHour !== null ? Math.round(switchesPerHour) : null;
     const showBenchmark = Boolean(roleBenchmark && roleBenchmark.active_member_count >= 2);
+    const showBenchmarkValues = Boolean(report && !benchmarkPending);
     const workShareDelta =
-        showBenchmark && roleBenchmark && report.active_work_ms > 0
+        showBenchmark && roleBenchmark && report && report.active_work_ms > 0
             ? formatShareDeltaPp(
                   report.deep_work_ms / report.active_work_ms,
                   roleBenchmark.median_deep_work_share,
               )
             : null;
     const activeDelta =
-        showBenchmark && roleBenchmark && report.active_work_ms > 0
+        showBenchmark && roleBenchmark && report && report.active_work_ms > 0
             ? formatRelativeDelta(report.active_work_ms, roleBenchmark.median_active_work_ms)
             : null;
     const streakDelta =
-        showBenchmark && roleBenchmark && report.median_focus_streak_ms > 0
+        showBenchmark && roleBenchmark && report && report.median_focus_streak_ms > 0
             ? formatRelativeDelta(
                   report.median_focus_streak_ms,
                   roleBenchmark.median_focus_streak_ms,
               )
             : null;
 
-    const durations: Record<TabLabel, number> = {
-        deep_work: report.deep_work_ms,
-        communication: report.communication_ms,
-        distraction: report.distraction_ms,
-        uncategorized: report.uncategorized_ms,
+    const durations: Record<TabLabel, number | undefined> = {
+        deep_work: report?.deep_work_ms,
+        communication: report?.communication_ms,
+        distraction: report?.distraction_ms,
+        uncategorized: report?.uncategorized_ms,
     };
     const categories = (Object.keys(durations) as TabLabel[]).map((key) => {
         const [label, color] = activityCategories[key];
@@ -210,6 +216,7 @@ export function AnalyticsSummary({
     return (
         <section
             aria-label="Behavioral analytics"
+            aria-busy={!report}
             className="mb-6 overflow-hidden border-t border-black/10"
         >
             {/* 4 карточки сводных метрик */}
@@ -220,17 +227,19 @@ export function AnalyticsSummary({
                         <Layers className="size-4 text-accent" aria-hidden="true" />
                     </div>
                     <p className="mt-2 text-2xl font-semibold tracking-tight text-ink">
-                        {formatDetailedDuration(report.deep_work_ms)}
+                        {report ? formatDetailedDuration(report.deep_work_ms) : <SummaryPlaceholder className="w-24" />}
                     </p>
                     <p className="mt-1 text-xs text-slate-400">
-                        {deepWorkShare}% of active time
+                        {report ? `${deepWorkShare}% of active time` : <SummaryPlaceholder className="w-28" />}
                     </p>
                     {showBenchmark && roleBenchmark && (
-                        <p className="mt-1 flex items-center gap-1 text-[11px] text-slate-500">
-                            <span>
-                                {roleBenchmark.role} median: {Math.round(roleBenchmark.median_deep_work_share * 100)}%
-                                {workShareDelta && ` (${workShareDelta})`}
-                            </span>
+                        <p className="mt-1 flex min-h-4 items-center gap-1 text-[11px] text-slate-500">
+                            {showBenchmarkValues ? (
+                                <span>
+                                    {roleBenchmark.role} median: {Math.round(roleBenchmark.median_deep_work_share * 100)}%
+                                    {workShareDelta && ` (${workShareDelta})`}
+                                </span>
+                            ) : <SummaryPlaceholder className="w-24" />}
                             <InfoTooltip
                                 title={`${roleBenchmark.role} median`}
                                 text={`Compared against ${roleBenchmark.active_member_count} active members with the ${roleBenchmark.role} role over the exact same date range.`}
@@ -245,15 +254,18 @@ export function AnalyticsSummary({
                         <Clock className="size-4 text-slate-400" aria-hidden="true" />
                     </div>
                     <p className="mt-2 text-2xl font-semibold tracking-tight text-ink">
-                        {formatDetailedDuration(report.active_work_ms)}
+                        {report ? formatDetailedDuration(report.active_work_ms) : <SummaryPlaceholder className="w-24" />}
                     </p>
                     <p className="mt-1 text-xs text-slate-400">
-                        {formatDetailedDuration(report.idle_time_ms)} idle, {formatDetailedDuration(report.total_tracked_ms)} tracked
+                        {report
+                            ? `${formatDetailedDuration(report.idle_time_ms)} idle, ${formatDetailedDuration(report.total_tracked_ms)} tracked`
+                            : <SummaryPlaceholder className="w-40" />}
                     </p>
                     {showBenchmark && roleBenchmark && (
                         <p className="mt-1 text-[11px] text-slate-500">
-                            {roleBenchmark.role} median: {formatDetailedDuration(roleBenchmark.median_active_work_ms)}
-                            {activeDelta && ` (${activeDelta})`}
+                            {showBenchmarkValues
+                                ? `${roleBenchmark.role} median: ${formatDetailedDuration(roleBenchmark.median_active_work_ms)}${activeDelta ? ` (${activeDelta})` : ""}`
+                                : <SummaryPlaceholder className="w-24" />}
                         </p>
                     )}
                 </div>
@@ -270,15 +282,18 @@ export function AnalyticsSummary({
                         <Brain className="size-4 text-accent" aria-hidden="true" />
                     </div>
                     <p className="mt-2 text-2xl font-semibold tracking-tight text-ink">
-                        {formatDetailedDuration(report.median_focus_streak_ms)}
+                        {report ? formatDetailedDuration(report.median_focus_streak_ms) : <SummaryPlaceholder className="w-20" />}
                     </p>
                     <p className="mt-1 text-xs text-slate-400">
-                        Longest work streak {formatDetailedDuration(report.longest_deep_work_streak_ms)}
+                        {report
+                            ? `Longest work streak ${formatDetailedDuration(report.longest_deep_work_streak_ms)}`
+                            : <SummaryPlaceholder className="w-40" />}
                     </p>
                     {showBenchmark && roleBenchmark && (
                         <p className="mt-1 text-[11px] text-slate-500">
-                            {roleBenchmark.role} median: {formatDetailedDuration(roleBenchmark.median_focus_streak_ms)}
-                            {streakDelta && ` (${streakDelta})`}
+                            {showBenchmarkValues
+                                ? `${roleBenchmark.role} median: ${formatDetailedDuration(roleBenchmark.median_focus_streak_ms)}${streakDelta ? ` (${streakDelta})` : ""}`
+                                : <SummaryPlaceholder className="w-24" />}
                         </p>
                     )}
                 </div>
@@ -295,16 +310,20 @@ export function AnalyticsSummary({
                         <Repeat className="size-4 text-slate-400" aria-hidden="true" />
                     </div>
                     <p className="mt-2 text-2xl font-semibold tracking-tight text-ink">
-                        {report.context_switches}
+                        {report ? report.context_switches : <SummaryPlaceholder className="w-10" />}
                     </p>
                     <p className="mt-1 text-xs text-slate-400">
-                        {roundedSwitchesPerHour !== null
-                            ? `~${roundedSwitchesPerHour} per active hour`
-                            : "From work or communication"}
+                        {report
+                            ? (roundedSwitchesPerHour !== null
+                                ? `~${roundedSwitchesPerHour} per active hour`
+                                : "From work or communication")
+                            : <SummaryPlaceholder className="w-28" />}
                     </p>
                     {showBenchmark && roleBenchmark && roleBenchmark.median_switches_per_hour !== null && (
                         <p className="mt-1 text-[11px] text-slate-500">
-                            {roleBenchmark.role} median: ~{Math.round(roleBenchmark.median_switches_per_hour)}/h
+                            {showBenchmarkValues
+                                ? `${roleBenchmark.role} median: ~${Math.round(roleBenchmark.median_switches_per_hour)}/h`
+                                : <SummaryPlaceholder className="w-24" />}
                         </p>
                     )}
                 </div>
@@ -326,15 +345,20 @@ export function AnalyticsSummary({
                       aria-hidden="true"
                   />
                                     <span className="font-medium text-slate-700">{cat.label}</span>
-                                    <span className="text-slate-400">{formatDetailedDuration(cat.ms)}</span>
+                                    <span className="min-w-[9ch] whitespace-nowrap text-slate-400">
+                                        {cat.ms === undefined
+                                            ? <SummaryPlaceholder className="w-10" />
+                                            : formatDetailedDuration(cat.ms)}
+                                    </span>
                                 </div>
                             ))}
                         </div>
                     </div>
 
-                    <div className="mt-3 flex h-3 w-full overflow-hidden rounded-full bg-slate-100">
-                        {report.active_work_ms > 0 &&
+                    <div className={`mt-3 flex h-3 w-full overflow-hidden rounded-full ${report ? "bg-slate-100" : "bg-slate-200 motion-safe:animate-pulse"}`}>
+                        {report && report.active_work_ms > 0 &&
                             categories.map((cat) => {
+                                if (cat.ms === undefined) return null;
                                 const widthPct = (cat.ms / report.active_work_ms) * 100;
                                 if (widthPct <= 0) return null;
                                 return (

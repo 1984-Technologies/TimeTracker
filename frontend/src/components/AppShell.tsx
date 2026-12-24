@@ -1,15 +1,18 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { logout } from "../api";
 import { Link, Outlet, useLocation, useNavigationType } from "react-router-dom";
 
 export function AppShell() {
   const { pathname } = useLocation();
   const navigationType = useNavigationType();
+  const previousPathname = useRef(pathname);
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState("");
 
   useEffect(() => {
-    if (navigationType !== "POP" && typeof window !== "undefined") {
+    const changedPage = previousPathname.current !== pathname;
+    previousPathname.current = pathname;
+    if (changedPage && navigationType !== "POP") {
       window.scrollTo(0, 0);
     }
   }, [pathname, navigationType]);
