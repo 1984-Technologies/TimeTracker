@@ -182,6 +182,7 @@ impl DesktopAdapter for FocusedApplicationAdapter {
             |window| ObservationKind::FocusedApplicationChanged {
                 app_id: window.app_id,
                 title: window.title,
+                embedding_gemma_2: vec![],
             },
         )
         .await

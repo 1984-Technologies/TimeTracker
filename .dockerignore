@@ -1,0 +1,9 @@
+.git
+.local-dev
+**/target
+**/node_modules
+**/dist
+**/__pycache__
+.env
+.env.*
+assets

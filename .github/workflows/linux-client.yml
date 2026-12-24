@@ -1,0 +1,53 @@
+name: Linux client
+
+on:
+  push:
+    branches: [main, codex/compose-start-configurations]
+    tags: ["v*.*.*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-client-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Linux x64 executable
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libdbus-1-dev libinput-dev libudev-dev libwebkit2gtk-4.1-dev libxdo-dev
+      - name: Install Protobuf compiler
+        uses: ./.github/actions/setup-protoc
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Build desktop client
+        run: cargo build --locked --release -p timetracker-client --features desktop-ui --target x86_64-unknown-linux-gnu
+      - name: Package native executable
+        run: |
+          mkdir -p package
+          install -m 755 target/x86_64-unknown-linux-gnu/release/timetracker-client package/timetracker-client
+          cp docs/linux-client.md package/README.md
+          tar -czf timetracker-client-linux-x64.tar.gz -C package .
+      - name: Upload Linux client
+        uses: actions/upload-artifact@v4
+        with:
+          name: timetracker-client-linux-x64
+          path: timetracker-client-linux-x64.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
