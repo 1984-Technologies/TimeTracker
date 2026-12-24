@@ -27,7 +27,7 @@ timetracker-model = { path = "../model" }
 timetracker-proto = { path = "../proto" }
 tokio = { workspace = true, features = ["signal", "net", "io-util", "fs", "process"] }
 tokio-tungstenite = "0.28"
-tonic.workspace = true
+tonic = { workspace = true, features = ["tls-webpki-roots"] }
 tracing = "0.1"
 uuid.workspace = true
 url = "2"

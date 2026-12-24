@@ -1,0 +1,22 @@
+name: timetracker-local
+services:
+  db:
+    extends: {file: compose.server.yaml, service: db}
+  backend:
+    extends: {file: compose.server.yaml, service: backend}
+    environment: {SERVER_HOST: localhost, DASHBOARD_ORIGIN: "http://localhost:5173"}
+  dashboard:
+    extends: {file: compose.server.yaml, service: dashboard}
+  client:
+    extends: {file: compose.client.yaml, service: client}
+    environment:
+      SERVER_HOST: localhost
+      TIMETRACKER_AUTO_APPROVE: "1"
+      INITIAL_ADMIN_USERNAME: ${INITIAL_ADMIN_USERNAME:-admin}
+      INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-change-me-local-only}
+    depends_on:
+      backend: {condition: service_healthy}
+      dashboard: {condition: service_started}
+volumes:
+  postgres_data:
+  client_state:

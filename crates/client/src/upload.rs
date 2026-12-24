@@ -12,7 +12,7 @@ use timetracker_proto::metrics::{
 
 use tonic::{
     Code,
-    transport::{Channel, Endpoint},
+    transport::{Channel, ClientTlsConfig, Endpoint},
 };
 use uuid::Uuid;
 
@@ -32,7 +32,11 @@ pub struct GrpcUploadClient {
 
 impl GrpcUploadClient {
     pub fn new(address: String) -> Result<Self, ClientError> {
-        let channel = Endpoint::from_shared(address)?
+        let mut endpoint = Endpoint::from_shared(address)?;
+        if endpoint.uri().scheme_str() == Some("https") {
+            endpoint = endpoint.tls_config(ClientTlsConfig::new().with_webpki_roots())?;
+        }
+        let channel = endpoint
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
             .connect_lazy();

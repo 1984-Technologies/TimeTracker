@@ -252,6 +252,60 @@ async fn registration_and_collection(
     .await
 }
 
+async fn approve_local_device(auth: &ClientAuthService) -> Result<(), ClientError> {
+    use serde_json::json;
+    use timetracker_model::auth::{AdminLoginRequest, TokenResponse};
+
+    if auth.check_registration().await?.registered {
+        return Ok(());
+    }
+    let http = reqwest::Client::new();
+    let base = &auth.http.base_url;
+    let token = http
+        .post(format!("{base}/api/auth/login"))
+        .json(&AdminLoginRequest {
+            username: std::env::var("INITIAL_ADMIN_USERNAME")?,
+            password: std::env::var("INITIAL_ADMIN_PASSWORD")?,
+        })
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<TokenResponse>()
+        .await?;
+    let users = http
+        .get(format!("{base}/users"))
+        .bearer_auth(&token.access_token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Vec<serde_json::Value>>()
+        .await?;
+    let user = if let Some(user) = users.into_iter().find(|user| user["name"] == "Local user") {
+        user
+    } else {
+        http.post(format!("{base}/users"))
+            .bearer_auth(&token.access_token)
+            .json(&json!({"name": "Local user"}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<serde_json::Value>()
+            .await?
+    };
+    http.post(format!("{base}/api/devices"))
+        .bearer_auth(&token.access_token)
+        .json(&json!({
+            "device_id": auth.device_id(),
+            "credential_hash": auth.credential_hash()?,
+            "user_id": user["id"],
+        }))
+        .send()
+        .await?
+        .error_for_status()?;
+    println!("Approved this device for Local user. Collection will start automatically.");
+    Ok(())
+}
+
 pub fn run() -> Result<(), ClientError> {
     let runtime = tokio::runtime::Runtime::new()?;
     tauri::async_runtime::set(runtime.handle().clone());
@@ -262,6 +316,9 @@ pub fn run() -> Result<(), ClientError> {
         ),
         DeviceCredentialStore.load_or_create()?,
     ));
+    if std::env::var("TIMETRACKER_AUTO_APPROVE").as_deref() == Ok("1") {
+        runtime.block_on(approve_local_device(&auth))?;
+    }
     let registration = RegistrationUiState {
         auth,
         frontend_url: std::env::var("TIMETRACKER_FRONTEND_URL")

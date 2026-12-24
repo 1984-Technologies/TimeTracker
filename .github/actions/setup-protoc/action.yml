@@ -1,9 +1,10 @@
 name: Install Protobuf Compiler
-description: Install protoc 34.0 to match the client's protobuf-codegen version.
+description: Install protoc 34.0 on Linux or Windows.
 runs:
   using: composite
   steps:
-    - name: Download and verify protoc
+    - name: Download and verify protoc (Linux)
+      if: runner.os == 'Linux'
       shell: bash
       env:
         PROTOC_VERSION: '34.0'
@@ -19,6 +20,21 @@ runs:
         chmod +x "${protoc_dir}/bin/protoc"
         test "$("${protoc_dir}/bin/protoc" --version)" = "libprotoc ${PROTOC_VERSION}"
         echo "${protoc_dir}/bin" >> "${GITHUB_PATH}"
+    - name: Download and verify protoc (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $version = '34.0'
+        $directory = Join-Path $env:RUNNER_TEMP "protoc-$version"
+        $archive = Join-Path $env:RUNNER_TEMP "protoc-$version.zip"
+        Invoke-WebRequest "https://github.com/protocolbuffers/protobuf/releases/download/v$version/protoc-$version-win64.zip" -OutFile $archive
+        $expectedHash = '76ddeb5ae7a31c8f9f7759d3b843a4cadda2150ac037ad0c1794665d6cf31fce'
+        if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedHash) {
+          throw 'protoc archive checksum mismatch'
+        }
+        Expand-Archive $archive -DestinationPath $directory -Force
+        (Join-Path $directory 'bin') | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
     - name: Verify active protoc version
       shell: bash
       run: |

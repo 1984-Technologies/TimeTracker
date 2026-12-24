@@ -1,0 +1,53 @@
+name: timetracker-production
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in production.env}
+      POSTGRES_DB: app_db
+    volumes: [postgres_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U postgres -d app_db]
+      interval: 2s
+      retries: 30
+    networks: [internal]
+  backend:
+    image: ghcr.io/${IMAGE_OWNER:?Set IMAGE_OWNER}/timetracker-server:sha-${IMAGE_SHA:?Set IMAGE_SHA}
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/app_db
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in production.env}
+      INITIAL_ADMIN_USERNAME: ${INITIAL_ADMIN_USERNAME:-admin}
+      INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:?Set INITIAL_ADMIN_PASSWORD in production.env}
+      DASHBOARD_ORIGIN: ${PUBLIC_URL:-https://shiroforbes.ru:22239}
+      HTTP_BIND_ADDR: 0.0.0.0:8080
+      GRPC_BIND_ADDR: 0.0.0.0:50051
+    depends_on:
+      db: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, curl, -fsS, http://localhost:8080/health]
+      interval: 2s
+      retries: 30
+    networks: [internal]
+  dashboard:
+    image: ghcr.io/${IMAGE_OWNER}/timetracker-dashboard:sha-${IMAGE_SHA}
+    restart: unless-stopped
+    depends_on:
+      backend: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:8080/backend/health]
+      interval: 2s
+      retries: 30
+    networks:
+      internal:
+      caddy:
+        aliases: [timetracker-server]
+networks:
+  internal:
+  caddy:
+    external: true
+    name: ${CADDY_NETWORK:?Set CADDY_NETWORK to Caddy's existing Docker network}
+volumes:
+  postgres_data:
