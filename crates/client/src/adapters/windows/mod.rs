@@ -1,29 +1,44 @@
 //! Windows desktop adapters. Run in the interactive user's session, not a service.
+mod focused_application;
 mod input;
 mod polling;
+mod power;
 
 #[cfg(test)]
 mod session_test;
 
-use std::io;
+use std::{
+    io,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use timetracker_model::{AdapterStatus, Observation, ObservationKind};
 use tokio::sync::{mpsc, watch};
-use windows_sys::Win32::System::StationsAndDesktops::{
-    CloseDesktop, DESKTOP_READOBJECTS, OpenInputDesktop,
+use windows_sys::Win32::{
+    System::StationsAndDesktops::{CloseDesktop, DESKTOP_READOBJECTS, OpenInputDesktop},
+    UI::WindowsAndMessaging::{
+        DispatchMessageW, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
+        PeekMessageW, QS_ALLINPUT, TranslateMessage, WM_QUIT,
+    },
 };
 
-use super::{AdapterOutput, DesktopAdapter};
+use super::{
+    AdapterOutput, DEFAULT_ACTIVITY_WINDOW_DURATION, DesktopAdapter, MouseKeyboardActivityAdapter,
+};
+pub use focused_application::FocusedApplicationAdapter;
 pub use input::{KeyboardAdapter, MouseClickAdapter, MouseMoveAdapter};
-pub use polling::{FocusedApplicationAdapter, IdleAdapter};
+pub use polling::IdleAdapter;
 
 pub fn default_adapters() -> Vec<Box<dyn DesktopAdapter>> {
     vec![
-        Box::new(FocusedApplicationAdapter),
+        Box::new(FocusedApplicationAdapter::default()),
         Box::new(IdleAdapter::default()),
-        Box::new(KeyboardAdapter),
-        Box::new(MouseClickAdapter),
-        Box::new(MouseMoveAdapter),
+        Box::new(MouseKeyboardActivityAdapter::new(
+            Box::new(KeyboardAdapter),
+            Box::new(MouseClickAdapter),
+            Box::new(MouseMoveAdapter),
+            DEFAULT_ACTIVITY_WINDOW_DURATION,
+        )),
     ]
 }
 
@@ -43,6 +58,27 @@ fn desktop_available() -> io::Result<()> {
         CloseDesktop(desktop);
     }
     Ok(())
+}
+
+fn pump_messages(stop: &AtomicBool) {
+    // Both hook APIs deliver callbacks to the thread that installed the hook.
+    // Bound the wait and each batch so shutdown works with or without input.
+    unsafe {
+        let mut message = std::mem::zeroed();
+        while !stop.load(Ordering::Relaxed) {
+            MsgWaitForMultipleObjectsEx(0, std::ptr::null(), 25, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            for _ in 0..64 {
+                if PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) == 0 {
+                    break;
+                }
+                if message.message == WM_QUIT {
+                    return;
+                }
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+    }
 }
 
 fn observation(kind: ObservationKind) -> AdapterOutput {
@@ -90,9 +126,7 @@ mod tests {
             vec![
                 ObservationType::FocusedApplication,
                 ObservationType::Idle,
-                ObservationType::Keyboard,
-                ObservationType::MouseClick,
-                ObservationType::MouseMove,
+                ObservationType::MouseKeyboardActivity,
             ]
         );
         let mut ids = adapters.iter().map(|a| a.id()).collect::<Vec<_>>();

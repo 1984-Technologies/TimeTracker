@@ -24,7 +24,7 @@ async fn main() -> Result<(), timetracker_client::ClientError> {
     }
     drop(output);
     println!(
-        "Switch windows, change a title, type, click and move the mouse; then leave input idle for 3 seconds."
+        "Switch windows, change a title, type, click and move the mouse for the 10-second input summary; then leave input idle for 3 seconds."
     );
     let timeout = tokio::time::sleep(Duration::from_secs(seconds));
     tokio::pin!(timeout);
@@ -33,6 +33,7 @@ async fn main() -> Result<(), timetracker_client::ClientError> {
             _ = &mut timeout => break,
             event = events.recv() => match event {
                 Some(AdapterOutput::Status { adapter_id, status, .. }) => println!("{adapter_id}: {status:?}"),
+                Some(AdapterOutput::SensorHeartbeat(kind)) => println!("{kind:?} heartbeat"),
                 Some(AdapterOutput::Observation(event)) => println!("{} {:?}", event.occurred_at, event.kind),
                 None => break,
             }
