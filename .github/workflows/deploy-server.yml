@@ -71,6 +71,9 @@ jobs:
           for image in "${images[@]}"; do
             docker pull --platform linux/amd64 "$image"
           done
+          archive="$RUNNER_TEMP/timetracker-images.tar.gz"
+          docker save "${images[@]}" | gzip -1 > "$archive"
+          ls -lh "$archive"
           umask 077
           printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/deploy_key"
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
@@ -80,12 +83,16 @@ jobs:
           trap 'ssh-agent -k > /dev/null; rm -f "$RUNNER_TEMP/deploy_key" "$RUNNER_TEMP/askpass"' EXIT
           SSH_ASKPASS="$RUNNER_TEMP/askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=:0 \
             ssh-add "$RUNNER_TEMP/deploy_key" < /dev/null
-          options=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$RUNNER_TEMP/known_hosts" -o ConnectTimeout=20)
+          options=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$RUNNER_TEMP/known_hosts" -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
           target="$DEPLOY_USER@$DEPLOY_HOST"
           printf -v directory '%q' "$DEPLOY_DIRECTORY"
           ssh "${options[@]}" -p "$DEPLOY_PORT" "$target" "mkdir -p -- $directory"
+          timeout 30 ssh "${options[@]}" -p "$DEPLOY_PORT" "$target" "df -h -- $directory; docker version --format '{{.Server.Version}}'; docker ps --format 'table {{.Names}}\\t{{.Status}}'"
           scp "${options[@]}" -P "$DEPLOY_PORT" compose.production.yaml "$target:$DEPLOY_DIRECTORY/compose.production.yaml"
-          docker save "${images[@]}" | gzip | ssh "${options[@]}" -p "$DEPLOY_PORT" "$target" 'docker load'
+          echo "Uploading image archive over SSH"
+          timeout 300 scp "${options[@]}" -P "$DEPLOY_PORT" "$archive" "$target:$DEPLOY_DIRECTORY/.deployment-images.tar.gz"
+          echo "Loading images on the server"
+          ssh "${options[@]}" -p "$DEPLOY_PORT" "$target" "timeout 180 docker load --input $directory/.deployment-images.tar.gz && rm -f -- $directory/.deployment-images.tar.gz"
           printf -v arguments ' %q' "$DEPLOY_DIRECTORY" "$IMAGE_SHA" "${IMAGE_OWNER,,}" "$CADDY_NETWORK"
           ssh "${options[@]}" -p "$DEPLOY_PORT" "$target" "bash -s --$arguments" < .github/deploy/deploy-server.sh
           curl --fail --silent --show-error --max-time 20 https://shiroforbes.ru:22239/backend/health
