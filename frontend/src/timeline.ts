@@ -1,5 +1,5 @@
 import { HEARTBEAT_TIMEOUT_MS } from "./analytics";
-import type { ActivityInterval, ActivityLabel, InputSample, UserAction } from "./types";
+import type { ActivityInterval, InputSample, MergedTracks, UserAction } from "./types";
 
 interface Span { from: number; to: number }
 type Activity = Span & Omit<ActivityInterval, "start" | "end">;
@@ -10,62 +10,21 @@ function join<T extends Span>(items: T[], item: T, same: (a: T, b: T) => boolean
   else items.push({ ...item });
 }
 
-const SHORT_SPAN_MS = 1_500;
-
-function canBridge(previous: Span, next: Span) {
-  const gap = next.from - previous.to;
-  return gap >= 0 && gap < SHORT_SPAN_MS;
-}
-
-function drawSpan<T extends Span>(items: T[], item: T, same: (a: T, b: T) => boolean, minimum = SHORT_SPAN_MS) {
-  const previous = items.at(-1);
-  if (previous && canBridge(previous, item)) {
-    previous.to = item.from;
-    if (item.to - item.from < minimum) {
-      previous.to = item.to;
-      return;
-    }
-  }
-  join(items, item, same);
-}
-
-export function activityTracks(intervals: ActivityInterval[]) {
+export function activityTracks(intervals: ActivityInterval[], merged?: MergedTracks) {
   const details: Activity[] = intervals.map(({ start, end, ...item }) => ({
     ...item, from: Date.parse(start), to: Date.parse(end),
   }));
-  const apps: (Span & { app: string | null; hidden: boolean })[] = [];
   const idle: Span[] = [];
-  const sameApp = (a: typeof apps[number], b: typeof apps[number]) => a.app === b.app && a.hidden === b.hidden;
-  for (const { from, to, app, label, is_idle } of details) {
-    const inactive = is_idle || label === "idle";
-    if (inactive) join(idle, { from, to }, () => true);
-    join(apps, { from, to, app, hidden: Boolean(inactive && !app) }, sameApp);
+  for (const item of details) {
+    if (item.is_idle || item.label === "idle") join(idle, { from: item.from, to: item.to }, () => true);
   }
-
-  const smoothedApps: typeof apps = [];
-  const classes: (Span & { label: ActivityLabel; corrected: boolean })[] = [];
-  const sameClass = (a: typeof classes[number], b: typeof classes[number]) =>
-    a.label === b.label && (a.label !== "uncategorized" || a.corrected === b.corrected);
-  let index = 0;
-  let previousCorrected = false;
-  for (const app of apps) {
-    const previous = smoothedApps.at(-1);
-    const brief = previous && !previous.hidden && !app.hidden && canBridge(previous, app) && app.to - app.from < 5_000;
-    drawSpan(smoothedApps, app, sameApp, brief ? 5_000 : SHORT_SPAN_MS);
-
-    while (index < details.length && details[index].from < app.to) {
-      const item = details[index++];
-      const corrected = item.corrected_label !== undefined;
-      const previousClass = classes.at(-1);
-      const label = brief && previousClass && !previousCorrected && !corrected
-        ? previousClass.label : item.corrected_label ?? item.label;
-      join(classes, { from: item.from, to: item.to, label, corrected }, sameClass);
-      previousCorrected = corrected;
-    }
-  }
-  const smoothedClasses: typeof classes = [];
-  for (const span of classes) drawSpan(smoothedClasses, span, sameClass);
-  return { apps: smoothedApps, classes: smoothedClasses, idle, details };
+  const span = <T extends { start: string; end: string }>({ start, end, ...rest }: T) =>
+    ({ ...rest, from: Date.parse(start), to: Date.parse(end) });
+  const apps = merged ? merged.apps.map(span) : details.map(({ from, to, app, is_idle, label }) =>
+    ({ from, to, app, hidden: Boolean((is_idle || label === "idle") && !app) }));
+  const classes = merged ? merged.classes.map(span) : details.map(({ from, to, label, corrected_label }) =>
+    ({ from, to, label: corrected_label ?? label, corrected: corrected_label !== undefined }));
+  return { apps, classes, idle, details };
 }
 
 const gridSteps = [100, 1_000, 10_000, 60_000, 600_000, 3_600_000, 10_800_000,

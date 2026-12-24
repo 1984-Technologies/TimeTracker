@@ -10,7 +10,7 @@ export function NotFoundPage() {
         <p className="mt-3 text-sm text-slate-500">The dashboard page you requested does not exist.</p>
         <Link
           to="/"
-          className="mt-6 inline-flex items-center gap-2 rounded-xl bg-ink px-4 py-2.5 text-sm font-medium text-white"
+          className="mt-6 inline-flex items-center gap-2 rounded-xl bg-heading px-4 py-2.5 text-sm font-medium text-white hover:bg-[#103653]"
         >
           <ArrowLeft className="size-4" aria-hidden="true" />
           Back to users

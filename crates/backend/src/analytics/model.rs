@@ -337,7 +337,9 @@ pub struct DeviceAnalyticsReport {
     pub overall_human_confidence: Option<f64>,
     pub verdicts: Vec<DetectorVerdict>,
     #[serde(default)]
-    pub intervals: Vec<ActivityInterval>,
+    pub raw_intervals: Vec<ActivityInterval>,
+    #[serde(default)]
+    pub intervals: super::merged_tracks::MergedTracks,
     #[serde(default)]
     pub input_samples: Vec<InputSample>,
     pub confidence_timeline: Vec<ConfidenceTimelinePoint>,
@@ -348,6 +350,8 @@ pub struct DeviceAnalyticsReport {
 /// Итоговый аналитический отчет за запрошенный период.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AnalyticsReport {
+    #[serde(default)]
+    pub app_activity: super::app_activity::AppActivity,
     pub total_tracked_ms: u64,
     pub active_work_ms: u64,
     pub idle_time_ms: u64,
@@ -362,7 +366,9 @@ pub struct AnalyticsReport {
     pub overall_human_confidence: Option<f64>,
     pub verdicts: Vec<DetectorVerdict>,
     #[serde(default)]
-    pub intervals: Vec<ActivityInterval>,
+    pub raw_intervals: Vec<ActivityInterval>,
+    #[serde(default)]
+    pub intervals: super::merged_tracks::MergedTracks,
     #[serde(default)]
     pub input_samples: Vec<InputSample>,
     pub project_distributions: Vec<ProjectTimeDistribution>,

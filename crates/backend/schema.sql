@@ -24,6 +24,43 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_user_time ON events(user_id, occurred_at, id);
 CREATE INDEX IF NOT EXISTS events_user_device_time ON events(user_id, device_id, occurred_at, id);
+CREATE INDEX IF NOT EXISTS events_action_user_time
+    ON events (user_id, occurred_at, id) INCLUDE (device_id)
+    WHERE action IS NOT NULL;
+
+-- Version 1 of the compact daily-work signal. Keep this function immutable: stored
+-- generated values must have the same meaning for old rows and new inserts.
+CREATE OR REPLACE FUNCTION timetracker_work_signal_v1(payload JSONB) RETURNS TEXT
+LANGUAGE SQL IMMUTABLE PARALLEL SAFE AS $$
+    SELECT CASE
+        WHEN payload->'kind' ?| ARRAY['Heartbeat', 'SensorHeartbeat'] THEN 'heartbeat'
+        WHEN payload->'kind' ? 'AdapterStatus' THEN 'ignored'
+        WHEN payload->'kind' ? 'CollectorStopped'
+          OR payload #>> '{kind,Observation,SystemSleepChanged,sleeping}' = 'true' THEN 'stop'
+        WHEN payload->'kind' ? 'CollectorStarted'
+          OR payload->'kind'->'Observation' ?| ARRAY[
+              'SystemSleepChanged', 'FocusedApplicationChanged',
+              'ActiveBrowserTabChanged', 'ActiveBrowserTabTitleChanged', 'BrowserWindowFocusChanged'
+          ] THEN 'start'
+        WHEN payload #>> '{kind,Observation,IdleChanged,idle}' = 'true' THEN 'idle'
+        WHEN payload #>> '{kind,Observation,IdleChanged,idle}' = 'false' THEN 'active'
+        WHEN payload->'kind'->'Observation' ? 'MouseKeyboardActivitySummary' THEN
+            CASE WHEN (payload #>> '{kind,Observation,MouseKeyboardActivitySummary,keypress_count}')::numeric > 0
+                   OR (payload #>> '{kind,Observation,MouseKeyboardActivitySummary,mouse_click_count}')::numeric > 0
+                   OR (payload #>> '{kind,Observation,MouseKeyboardActivitySummary,mouse_move_count}')::numeric > 0
+                   OR COALESCE(payload #> '{kind,Observation,MouseKeyboardActivitySummary,kinematics}', 'null'::jsonb) <> 'null'::jsonb
+                 THEN 'input' ELSE 'empty_input' END
+        ELSE 'other'
+    END
+$$;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS work_signal TEXT
+    GENERATED ALWAYS AS (timetracker_work_signal_v1(payload)) STORED;
+CREATE INDEX IF NOT EXISTS events_work_signal_time
+    ON events (user_id, occurred_at, id) INCLUDE (device_id, work_signal)
+    WHERE work_signal IN ('heartbeat', 'start', 'stop', 'idle', 'active', 'input', 'empty_input');
+CREATE INDEX IF NOT EXISTS events_work_state_before
+    ON events (user_id, device_id, occurred_at DESC, id DESC) INCLUDE (work_signal)
+    WHERE work_signal NOT IN ('heartbeat', 'ignored', 'input', 'empty_input');
 
 CREATE TABLE IF NOT EXISTS tab_corrections (
     user_id UUID NOT NULL REFERENCES users(id),

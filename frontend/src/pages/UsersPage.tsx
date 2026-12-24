@@ -19,8 +19,8 @@ export function UsersPage() {
           </p>
           <h1 className="text-3xl font-semibold tracking-[-0.04em] sm:text-4xl">Team activity</h1>
         </div>
-        <div className="flex w-fit items-center gap-3 rounded-2xl border border-black/5 bg-white px-4 py-3 shadow-sm">
-          <span className="grid size-9 place-items-center rounded-xl bg-emerald-50 text-accent">
+        <div className="flex w-fit items-center gap-3">
+          <span className="grid size-9 place-items-center rounded-xl bg-accent/10 text-accent">
             <UsersRound className="size-4" aria-hidden="true" />
           </span>
           <div>
@@ -30,7 +30,7 @@ export function UsersPage() {
         </div>
       </div>
 
-      <div className="overflow-hidden rounded-2xl border border-black/[0.06] bg-white shadow-panel">
+      <div className="overflow-hidden border-t border-black/10">
         {users.isPending ? (
           <LoadingState label="Loading users…" />
         ) : users.isError ? (
@@ -43,7 +43,7 @@ export function UsersPage() {
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left">
               <thead>
-                <tr className="border-b border-slate-100 bg-slate-50/70 text-xs uppercase tracking-wider text-slate-500">
+                <tr className="border-b border-slate-100 text-xs uppercase tracking-wider text-slate-500">
                   <th className="px-5 py-4 font-medium sm:px-6">User</th>
                   <th className="hidden px-5 py-4 font-medium md:table-cell">Identifier</th>
                   <th className="w-16 px-5 py-4 sm:px-6">
@@ -53,13 +53,13 @@ export function UsersPage() {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {users.data.map((user) => (
-                  <tr key={user.id} className="group transition-colors hover:bg-emerald-50/40">
+                  <tr key={user.id} className="group transition-colors hover:bg-accent/5">
                     <td className="p-0">
                       <Link
                         to={`/users/${user.id}`}
                         className="flex items-center gap-3 px-5 py-5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent sm:px-6"
                       >
-                        <span className="grid size-9 shrink-0 place-items-center rounded-full bg-ink text-sm font-semibold text-white">
+                        <span className="grid size-9 shrink-0 place-items-center rounded-full bg-heading text-sm font-semibold text-white">
                           {user.name.trim().charAt(0).toUpperCase() || "?"}
                         </span>
                         <span className="font-medium">{user.name}</span>

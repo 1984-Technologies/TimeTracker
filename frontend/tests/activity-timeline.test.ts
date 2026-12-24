@@ -90,89 +90,16 @@ test("timeline lists the exact app, project, and label for each displayed interv
   assert.doesNotMatch(html, /<table/);
 });
 
-test("short app focus folds into the previous app and class without crossing idle", () => {
-  const interval = (from: number, to: number, app: string | null, label: ActivityInterval["label"]): ActivityInterval => ({
-    start: new Date(from * 1000).toISOString(), end: new Date(to * 1000).toISOString(),
-    app, label, project: null,
+test("backend merged tracks render separately from raw observation details", () => {
+  const intervals: ActivityInterval[] = [{ start: new Date(0).toISOString(), end: new Date(1000).toISOString(), app: "editor", label: "deep_work", project: null }];
+  const tracks = activityTracks(intervals, {
+    apps: [{ start: new Date(0).toISOString(), end: new Date(2000).toISOString(), app: "editor", hidden: false }],
+    classes: [{ start: new Date(0).toISOString(), end: new Date(2000).toISOString(), label: "communication", corrected: false }],
   });
-  const tracks = activityTracks([
-    interval(0, 10, "editor", "deep_work"),
-    interval(10, 14, "music", "distraction"),
-    interval(14, 19, "docs", "deep_work"),
-    interval(19, 21, null, "idle"),
-    interval(21, 23, "mail", "communication"),
-  ]);
-  assert.deepEqual(tracks.apps.map(({ app, to }) => [app, to]), [
-    ["editor", 14_000], ["docs", 19_000], [null, 21_000], ["mail", 23_000],
-  ]);
-  assert.deepEqual(tracks.classes.map(({ label, to }) => [label, to]), [
-    ["deep_work", 19_000], ["idle", 21_000], ["communication", 23_000],
-  ]);
-});
-
-test("activity shows a short correction without spreading it to the next uncorrected interval", () => {
-  const interval = (start: number, end: number, app: string): ActivityInterval => ({
-    start: new Date(start * 1000).toISOString(), end: new Date(end * 1000).toISOString(),
-    app, project: null, label: "uncategorized", rule_label: "uncategorized",
-  });
-  const tracks = activityTracks([
-    interval(0, 10, "editor"),
-    { ...interval(10, 12, "browser"), corrected_label: "deep_work" },
-    interval(12, 14, "chat"),
-    { ...interval(14, 20, "editor"), label: "communication" },
-  ]);
-  assert.deepEqual(tracks.classes, [
-    { from: 0, to: 10_000, label: "uncategorized", corrected: false },
-    { from: 10_000, to: 12_000, label: "deep_work", corrected: true },
-    { from: 12_000, to: 14_000, label: "uncategorized", corrected: false },
-    { from: 14_000, to: 20_000, label: "communication", corrected: false },
-  ]);
-});
-
-test("touching intervals share a drawing span while retaining their observation details", () => {
-  const interval = (start: number, end: number, app: string, event_id: string): ActivityInterval => ({
-    start: new Date(start * 1000).toISOString(), end: new Date(end * 1000).toISOString(),
-    app, project: event_id, label: "deep_work", tab_observation: { device_id: "device", event_id },
-  });
-  const tracks = activityTracks([
-    interval(0, 10, "editor", "first"),
-    { ...interval(10, 20, "editor", "corrected"), corrected_label: "deep_work" },
-    { ...interval(20, 22, "music", "next"), label: "distraction" },
-    interval(23.5, 30, "editor", "after-gap"),
-  ]);
-
-  assert.deepEqual(tracks.apps.map(({ from, to, app }) => [from, to, app]), [
-    [0, 22_000, "editor"], [23_500, 30_000, "editor"],
-  ]);
-  assert.deepEqual(tracks.classes.map(({ from, to, label }) => [from, to, label]), [
-    [0, 20_000, "deep_work"], [20_000, 22_000, "distraction"], [23_500, 30_000, "deep_work"],
-  ]);
-  assert.deepEqual(tracks.details.map(({ tab_observation }) => tab_observation?.event_id), [
-    "first", "corrected", "next", "after-gap",
-  ]);
-});
-
-test("the plot fills sub-1.5-second gaps and folds brief spans without changing the underlying intervals", () => {
-  const interval = (from: number, to: number, app: string, label: ActivityInterval["label"]): ActivityInterval => ({
-    start: new Date(from).toISOString(), end: new Date(to).toISOString(), app, label, project: null,
-  });
-  const tracks = activityTracks([
-    interval(0, 10_000, "editor", "deep_work"),
-    interval(11_000, 12_000, "", "uncategorized"),
-    { ...interval(12_000, 13_000, "editor", "deep_work"), corrected_label: "communication" },
-    interval(13_000, 20_000, "editor", "deep_work"),
-    interval(21_499, 28_000, "docs", "communication"),
-    interval(29_500, 36_000, "docs", "communication"),
-  ]);
-  assert.deepEqual(tracks.apps.map(({ from, to, app }) => [from, to, app]), [
-    [0, 21_499, "editor"], [21_499, 28_000, "docs"], [29_500, 36_000, "docs"],
-  ]);
-  assert.deepEqual(tracks.classes.map(({ from, to, label }) => [from, to, label]), [
-    [0, 21_499, "deep_work"], [21_499, 28_000, "communication"], [29_500, 36_000, "communication"],
-  ]);
-  assert.equal(tracks.details[0].to, 10_000);
-  assert.equal(tracks.details[1].from, 11_000);
-  assert.equal(tracks.details[2].corrected_label, "communication");
+  assert.equal(tracks.apps[0].to, 2000);
+  assert.equal(tracks.classes[0].label, "communication");
+  assert.equal(tracks.details[0].to, 1000);
+  assert.equal(tracks.details[0].label, "deep_work");
 });
 
 test("input rates preserve partial windows and combine concurrent devices", () => {

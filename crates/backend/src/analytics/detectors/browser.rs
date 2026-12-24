@@ -186,7 +186,7 @@ impl BrowserBehaviorDetector {
                     end: window.last().unwrap().end,
                     code: "periodic_tab_switching".to_owned(),
                     description: format!(
-                        "Обнаружено периодическое переключение вкладок без клавиатуры (~{mean:.1}с, CV={cv:.3})"
+                        "Periodic tab switching without keyboard input (~{mean:.1} s, CV={cv:.3})"
                     ),
                 });
             }
@@ -263,7 +263,7 @@ impl BrowserBehaviorDetector {
             end,
             code: "static_browser_tab_synthetic_motion".to_owned(),
             description: format!(
-                "Длительная активность одной мышью на статичной вкладке ({} бакетов подряд) без кликов, клавиатуры и смены вкладки",
+                "Extended mouse-only activity on a static tab ({} consecutive intervals) without clicks, keyboard input, or tab changes",
                 run.len()
             ),
         })

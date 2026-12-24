@@ -24,7 +24,6 @@ export function DailyWorkChart({ days, boundary, onBoundaryChange, selectedDay, 
           <CalendarRange className="size-5 text-accent" aria-hidden="true" />
           <div>
             <h2 className="font-semibold">Daily work hours</h2>
-            <p className="text-xs text-slate-500">Last 4 weeks · Select a day to focus the activity timeline</p>
           </div>
         </div>
         <label className="flex items-center gap-2 text-sm text-slate-600">
@@ -56,8 +55,8 @@ export function DailyWorkChart({ days, boundary, onBoundaryChange, selectedDay, 
                     return (
                       <button key={day.start} type="button" aria-label={label} title={label} aria-pressed={selected}
                         onClick={() => onSelectDay(day)}
-                        className={`group flex h-full min-w-0 items-end rounded-t-sm outline-offset-2 transition hover:bg-emerald-50 focus-visible:outline-2 focus-visible:outline-accent ${selected ? "bg-emerald-50" : ""}`}>
-                        <span aria-hidden="true" className={`w-full rounded-t-sm transition-colors ${selected ? "bg-accent" : "bg-[#86b4a7] group-hover:bg-accent"}`}
+                        className="group flex h-full min-w-0 items-end rounded-t-sm outline-offset-2 focus-visible:outline-2 focus-visible:outline-accent">
+                        <span aria-hidden="true" className={`w-full rounded-t-sm transition-colors ${selected ? "bg-accent" : "bg-[#b9d9ea] group-hover:bg-[#8bc0df]"}`}
                           style={{ height: `${day.workMs / 3_600_000 / maxHours * 100}%`, minHeight: day.workMs > 0 ? 2 : 0 }} />
                       </button>
                     );

@@ -47,13 +47,16 @@ function LoginPage() {
     finally { setBusy(false); }
   }
   return <main className="mx-auto max-w-md px-6 py-20">
-    <header className="mb-10 text-4xl font-semibold tracking-tight text-accent">TimeTracker</header>
+    <header className="mb-10 flex items-center gap-3 text-4xl font-semibold tracking-tight text-heading">
+      <img src="/logo.png" className="size-11 shrink-0 object-contain" alt="" />
+      TimeTracker
+    </header>
     <h1 className="mb-6 text-3xl font-semibold">Sign In</h1>
     <form onSubmit={submit} className="space-y-4">
       <label className="block">Username<input name="username" autoComplete="username" required maxLength={200} className="auth-input" /></label>
       <label className="block">Password<input name="password" type="password" autoComplete="current-password" required maxLength={1024} className="auth-input" /></label>
       <button disabled={busy} className="auth-button">{busy ? "Signing in…" : "Sign in"}</button>
-      {error && <p role="alert" className="text-red-700">{error}</p>}
+      {error && <p role="alert" className="text-[#b42318]">{error}</p>}
     </form>
   </main>;
 }

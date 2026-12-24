@@ -1,17 +1,17 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { BarChart3 } from "lucide-react";
-import { buildAppActivityChart, formatDuration } from "../analytics";
+import { appActivityChartFromReport, formatDuration } from "../analytics";
 import { InfoTooltip } from "./InfoTooltip";
-import type { UserAction } from "../types";
+import type { AppActivity } from "../types";
 
 interface AppActivityChartProps {
-  actions: UserAction[];
+  activity?: AppActivity;
   rangeStart: string;
   rangeEnd: string;
 }
 
-export function AppActivityChart({ actions, rangeStart, rangeEnd }: AppActivityChartProps) {
+export function AppActivityChart({ activity, rangeStart, rangeEnd }: AppActivityChartProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const effectiveRangeEnd = useMemo(() => {
     const startMs = Date.parse(rangeStart);
@@ -21,9 +21,9 @@ export function AppActivityChart({ actions, rangeStart, rangeEnd }: AppActivityC
       return rangeEnd;
     }
     return new Date(Math.min(endMs, nowMs)).toISOString();
-  }, [rangeStart, rangeEnd, actions]);
+  }, [rangeStart, rangeEnd, activity]);
 
-  const chart = buildAppActivityChart(actions, rangeStart, effectiveRangeEnd);
+  const chart = appActivityChartFromReport(activity, rangeStart, effectiveRangeEnd);
   const chartWidth = Math.max(760, chart.buckets.length * 12);
   const labelInterval = Math.max(0, Math.ceil(chart.buckets.length / 8) - 1);
 
@@ -37,7 +37,7 @@ export function AppActivityChart({ actions, rangeStart, rangeEnd }: AppActivityC
     <section className="mb-6 overflow-hidden border-t border-black/10">
       <div className="flex flex-col gap-4 border-b border-slate-100 px-5 py-5 sm:flex-row sm:items-start sm:justify-between sm:px-6">
         <div className="flex gap-3">
-          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-50 text-accent">
+          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-accent/10 text-accent">
             <BarChart3 className="size-5" aria-hidden="true" />
           </span>
           <div className="flex items-center gap-1.5">
@@ -79,23 +79,23 @@ export function AppActivityChart({ actions, rangeStart, rangeEnd }: AppActivityC
             <div style={{ width: `${chartWidth}px` }} className="h-64" role="img" aria-label="Focused application activity by 15-minute interval">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={chart.buckets} margin={{ top: 18, right: 12, left: 12, bottom: 4 }}>
-                  <CartesianGrid vertical={false} stroke="#e8ece9" strokeDasharray="3 5" />
+                  <CartesianGrid vertical={false} stroke="#dbe5eb" strokeDasharray="3 5" />
                   <XAxis
                     dataKey="label"
                     axisLine={false}
                     tickLine={false}
                     interval={labelInterval}
-                    tick={{ fill: "#7b8784", fontSize: 11 }}
+                    tick={{ fill: "#000000", fontSize: 11 }}
                     minTickGap={20}
                   />
                   <YAxis hide domain={[0, 100]} />
                   <Tooltip
-                    cursor={{ fill: "rgba(35, 122, 99, 0.06)" }}
+                    cursor={{ fill: "rgba(18, 111, 166, 0.06)" }}
                     formatter={(value, name) => [`${Math.round(Number(value))}%`, name]}
                     contentStyle={{
-                      border: "1px solid #e2e8e5",
+                      border: "1px solid #dbe5eb",
                       borderRadius: "12px",
-                      boxShadow: "0 12px 30px rgba(23, 32, 30, 0.08)",
+                      boxShadow: "0 12px 30px rgba(24, 74, 118, 0.08)",
                       fontSize: "12px",
                     }}
                   />

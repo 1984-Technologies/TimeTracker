@@ -79,12 +79,19 @@ export function deriveSensorStatuses(actions: UserAction[], now?: number): Senso
 
 const BUCKET_MS = 15 * 60 * 1000;
 export const activityCategories: Record<ActivityLabel, [string, string]> = {
-  deep_work: ["Work", "#237a63"],
-  communication: ["Communication", "#4f6fa8"],
-  distraction: ["Distraction", "#c75d69"],
-  uncategorized: ["Uncategorized", "#94a3b8"],
-  idle: ["Idle", "#64736f"],
+  deep_work: ["Work", "#126fa6"],
+  communication: ["Communication", "#c2185b"],
+  distraction: ["Distraction", "#00a6a6"],
+  uncategorized: ["Uncategorized", "#e64a19"],
+  idle: ["Idle", "#e69f00"],
 };
+
+export const chartPalette = [
+  "#126fa6", "#e69f00", "#009e73", "#7b2cbf", "#d1495b", "#00a4d6",
+  "#c2185b", "#729b00", "#5636d3", "#f06243", "#007f78", "#a65724",
+  "#00a6a6", "#b85ad9", "#a56a00", "#2878e8", "#d4be00", "#34a853",
+  "#e64a19", "#427a16", "#e956a8", "#006a9a", "#ab2447", "#9a4be7",
+] as const;
 
 export function appColor(name: string): string {
   const key = name.trim().toLowerCase();
@@ -92,8 +99,7 @@ export function appColor(name: string): string {
   for (let index = 0; index < key.length; index++) {
     hash = Math.imul(hash ^ key.charCodeAt(index), 16777619);
   }
-  const hue = (hash >>> 0) % 360;
-  return `hsl(${hue}, 55%, 39%)`;
+  return chartPalette[(hash >>> 0) % chartPalette.length];
 }
 
 export interface AppSeries {
@@ -140,6 +146,31 @@ function bucketLabels(timestamp: number, rangeMilliseconds: number) {
     label: axisFormatter.format(start),
     tooltipLabel: `${dateFormatter.format(start)}, ${timeFormatter.format(start)}–${timeFormatter.format(end)}`,
   };
+}
+
+export function appActivityChartFromReport(data: import("./types").AppActivity | undefined, rangeStart: string, rangeEnd: string): AppActivityChartData {
+  if (!data) return { buckets: [], series: [], totalActiveMilliseconds: 0 };
+  const series = Object.entries(data.totals).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([appId, totalMilliseconds], index) => ({ key: `app${index}`, appId, color: appColor(appId), totalMilliseconds }));
+  const byApp = new Map(series.map((item) => [item.appId, item]));
+  const rangeMilliseconds = Date.parse(rangeEnd) - Date.parse(rangeStart);
+  const byBucket = new Map(data.buckets.map((bucket) => [bucket.start_ms, bucket.durations_ms]));
+  const start = Date.parse(rangeStart), end = Date.parse(rangeEnd);
+  const timestamps: number[] = [];
+  if (Number.isFinite(start) && Number.isFinite(end)) {
+    for (let at = Math.floor(start / BUCKET_MS) * BUCKET_MS; at < end; at += BUCKET_MS) timestamps.push(at);
+  }
+  const buckets = timestamps.map((start_ms) => {
+    const durations_ms = byBucket.get(start_ms) ?? {};
+    const total = Object.values(durations_ms).reduce((sum, value) => sum + value, 0);
+    const bucket: AppActivityBucket = { timestamp: start_ms, ...bucketLabels(start_ms, rangeMilliseconds), activeMinutes: total / 60_000 };
+    for (const [appId, duration] of Object.entries(durations_ms)) {
+      const item = byApp.get(appId);
+      if (item && total > 0) bucket[item.key] = duration / total * 100;
+    }
+    return bucket;
+  });
+  return { buckets, series, totalActiveMilliseconds: series.reduce((sum, item) => sum + item.totalMilliseconds, 0) };
 }
 
 export function buildAppActivityChart(

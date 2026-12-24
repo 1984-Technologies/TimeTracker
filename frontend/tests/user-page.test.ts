@@ -45,3 +45,33 @@ test("the user page defaults to the last work day at the configured boundary", a
     client.clear();
   }
 });
+
+
+test("application activity is not shown while analytics is pending or has failed", async (t) => {
+  const vite = await createServer({
+    logLevel: "silent", optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null },
+  });
+  t.after(() => vite.close());
+  const { UserPage } = await vite.ssrLoadModule("/src/pages/UserPage.tsx") as { UserPage: ComponentType };
+  const day = recentWorkDays(new Date(), "04:00").at(-1)!;
+  const start = new Date(day.start).toISOString();
+  const end = new Date(day.end).toISOString();
+  const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
+  t.after(() => client.clear());
+  client.setQueryData(["actions", "test-user", start, end], []);
+  const analyticsKey = ["analytics", "test-user", start, end, "embeddings", []];
+  const render = () => renderToStaticMarkup(createElement(QueryClientProvider, { client },
+    createElement(MemoryRouter, { initialEntries: ["/users/test-user"] },
+      createElement(Routes, null, createElement(Route, { path: "/users/:userId", element: createElement(UserPage) })),
+    ),
+  ));
+  const pending = render();
+  assert.match(pending, /Computing behavioral analytics/);
+  assert.doesNotMatch(pending, /Application activity|Preparing application chart|No focused-application intervals/);
+  const query = client.getQueryCache().find({ queryKey: analyticsKey, exact: true })!;
+  query.setState({ status: "error", error: new Error("Analytics unavailable"), fetchStatus: "idle" });
+  const failed = render();
+  assert.match(failed, /Analytics unavailable/);
+  assert.doesNotMatch(failed, /Application activity|Preparing application chart|No focused-application intervals/);
+});

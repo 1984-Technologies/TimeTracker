@@ -59,13 +59,13 @@ export function SensorStatusGrid({ actions, compact = false, now }: { actions: U
                 className={`group/sensor relative grid ${compact ? "size-8" : "size-10"} place-items-center rounded-xl border outline-none transition hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-accent/30 ${
                   sensor.available
                     ? "border-emerald-100 bg-emerald-50 text-emerald-700"
-                    : "border-red-100 bg-red-50 text-red-700"
+                    : "border-red-100 bg-red-50 text-[#b42318]"
                 }`}
               >
                 <Icon className="size-4.5" aria-hidden="true" />
                 <span
                   className={`absolute right-1 top-1 size-2 rounded-full border-2 border-white ${
-                    sensor.available ? "bg-emerald-500" : "bg-red-500"
+                    sensor.available ? "bg-emerald-500" : "bg-[#b42318]"
                   }`}
                   aria-hidden="true"
                 />
@@ -78,14 +78,14 @@ export function SensorStatusGrid({ actions, compact = false, now }: { actions: U
                     <span className="text-xs font-semibold">{presentation.label}</span>
                     <span
                       className={`text-[10px] font-semibold uppercase tracking-wider ${
-                        sensor.available ? "text-emerald-300" : "text-red-300"
+                        sensor.available ? "text-emerald-300" : "text-white"
                       }`}
                     >
                       {sensor.available ? "Online" : "Offline"}
                     </span>
                   </span>
                   {sensor.reason && (
-                    <span className="mt-2 block text-xs leading-5 text-red-200">{sensor.reason}</span>
+                    <span className="mt-2 block text-xs leading-5 text-white">{sensor.reason}</span>
                   )}
                   <span className="mt-2 block text-[10px] text-slate-400">
                     Updated {formatDateTime(sensor.occurredAt)}

@@ -164,6 +164,16 @@ export interface KinematicDistributions {
     hover_ms_bins: KinematicDistributionBucket[];
 }
 
+export interface MergedTracks {
+    apps: { start: string; end: string; app: string | null; hidden: boolean }[];
+    classes: { start: string; end: string; label: ActivityLabel; corrected: boolean }[];
+}
+
+export interface AppActivity {
+    buckets: { start_ms: number; durations_ms: Record<string, number> }[];
+    totals: Record<string, number>;
+}
+
 export interface DeviceAnalyticsReport {
     device_id: string;
     total_tracked_ms: number;
@@ -178,7 +188,8 @@ export interface DeviceAnalyticsReport {
     longest_deep_work_streak_ms: number;
     overall_human_confidence: number | null;
     verdicts: DetectorVerdict[];
-    intervals: ActivityInterval[];
+    raw_intervals: ActivityInterval[];
+    intervals: MergedTracks;
     input_samples?: InputSample[];
     confidence_timeline: ConfidenceTimelinePoint[];
     human_confidence_distribution: HumanConfidenceDistribution | null;
@@ -186,8 +197,10 @@ export interface DeviceAnalyticsReport {
 }
 
 export interface AnalyticsReport {
+    app_activity: AppActivity;
     input_samples?: InputSample[];
-    intervals: ActivityInterval[];
+    raw_intervals: ActivityInterval[];
+    intervals: MergedTracks;
     total_tracked_ms: number;
     active_work_ms: number;
     idle_time_ms: number;

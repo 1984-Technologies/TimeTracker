@@ -1,10 +1,11 @@
 @import "tailwindcss";
 
 @theme {
-  --color-ink: #17201e;
-  --color-canvas: #f5f6f2;
-  --color-accent: #237a63;
-  --shadow-panel: 0 1px 2px rgba(23, 32, 30, 0.04), 0 12px 40px rgba(23, 32, 30, 0.05);
+  --color-ink: #000000;
+  --color-heading: #184a76;
+  --color-canvas: #f9ffff;
+  --color-accent: #126fa6;
+  --shadow-panel: 0 1px 2px rgba(24, 74, 118, 0.04), 0 12px 40px rgba(24, 74, 118, 0.05);
 }
 
 @layer base {
@@ -42,9 +43,13 @@
   }
 }
 
-.auth-input { display: block; width: 100%; margin-top: .4rem; border: 1px solid #cbd5e1; border-radius: .6rem; padding: .65rem .8rem; background: white; color: #172b25; }
-.auth-button, .auth-secondary { border: 1px solid #276749; border-radius: .6rem; padding: .65rem 1rem; background: #276749; color: white; cursor: pointer; }
-.auth-secondary { background: white; color: #276749; }
+.auth-input { display: block; width: 100%; margin-top: .4rem; border: 1px solid #cbd5e1; border-radius: .6rem; padding: .65rem .8rem; background: white; color: #000000; }
+.auth-button, .auth-secondary { border: 1px solid #126fa6; border-radius: .6rem; padding: .65rem 1rem; background: #126fa6; color: white; cursor: pointer; }
+.auth-button { background: #184a76; border-color: #184a76; }
+.auth-button:hover:enabled { background: #103653; border-color: #103653; }
+.auth-secondary { background: white; color: #126fa6; }
 .auth-button:disabled, .auth-secondary:disabled { opacity: .5; cursor: default; }
-.auth-input:focus-visible, .auth-button:focus-visible, .auth-secondary:focus-visible { outline: 3px solid #60a5fa; outline-offset: 2px; }
+.auth-input:focus-visible, .auth-button:focus-visible, .auth-secondary:focus-visible { outline: 3px solid #126fa6; outline-offset: 2px; }
 .auth-panel { border: 1px solid #e2e8f0; border-radius: 1rem; padding: 1.5rem; background: white; }
+
+@layer base { h1, h2, h3, h4, h5, h6 { color: #184a76; } }

@@ -6,7 +6,7 @@ import { activityTracks, deviceCoverage, firstAfter, inputRates, normalizeInputR
 import type { ActivityInterval, InputSample, TabLabel, TabObservation, UserAction } from "../types";
 
 const tabLabels = ["deep_work", "communication", "distraction", "uncategorized"] as const;
-const series = [["Typing", "#4265bd"], ["Clicks", "#b86315"], ["Movement", "#26814d"]] as const;
+const series = [["Typing", "#126fa6"], ["Clicks", "#c2185b"], ["Movement", "#00a6a6"]] as const;
 const time = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const hourMinute = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 const subsecond = new Intl.DateTimeFormat(undefined, {
@@ -22,8 +22,8 @@ const baseline = 228;
 const emptySamples: InputSample[] = [];
 const emptyActions: UserAction[] = [];
 const availability = {
-  available: ["Online", "#447a68"],
-  unavailable: ["Unavailable", "#a54b42"],
+  available: ["Online", "#009e73"],
+  unavailable: ["Unavailable", "#b42318"],
 } satisfies Record<string, [string, string]>;
 
 function windowDuration(milliseconds: number) {
@@ -35,8 +35,9 @@ function windowDuration(milliseconds: number) {
     .filter(Boolean).join(" ") || "<1s";
 }
 
-export function ActivityTimeline({ intervals, inputSamples = emptySamples, actions = emptyActions, rangeStart, rangeEnd, zoomToActivity = false, onCorrectTab, onSetAppRule }: {
+export function ActivityTimeline({ intervals, mergedTracks, inputSamples = emptySamples, actions = emptyActions, rangeStart, rangeEnd, zoomToActivity = false, onCorrectTab, onSetAppRule }: {
   intervals: ActivityInterval[];
+  mergedTracks?: import("../types").MergedTracks;
   inputSamples?: InputSample[];
   actions?: UserAction[];
   rangeStart: string;
@@ -56,7 +57,7 @@ export function ActivityTimeline({ intervals, inputSamples = emptySamples, actio
   const [saveError, setSaveError] = useState<string | null>(null);
   const marker = selected ?? cursor;
   const [hidden, setHidden] = useState<ReadonlySet<number>>(new Set());
-  const tracks = useMemo(() => activityTracks(intervals), [intervals]);
+  const tracks = useMemo(() => activityTracks(intervals, mergedTracks), [intervals, mergedTracks]);
   const samples = useMemo(() => prepareSamples(inputSamples), [inputSamples]);
   const start = Date.parse(rangeStart);
   // Keep the bin boundaries fixed during hover and advance them when fresh data arrives.
@@ -215,6 +216,7 @@ export function ActivityTimeline({ intervals, inputSamples = emptySamples, actio
         ctx.fillText("No input samples in this range", 36, baseline - 45);
       }
       ctx.lineWidth = 1.6;
+      ctx.setLineDash([]);
       rates.forEach(({ values, max }, index) => {
         if (hidden.has(index) || max === 0) return;
         ctx.strokeStyle = series[index][1];
@@ -297,7 +299,7 @@ export function ActivityTimeline({ intervals, inputSamples = emptySamples, actio
     <section aria-labelledby="activity-timeline-heading" className="mb-6 min-w-0 border-t border-black/10 px-4 py-5 sm:px-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-3">
-          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-emerald-50 text-accent">
+          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-accent/10 text-accent">
             <Activity className="size-5" aria-hidden="true" />
           </span>
           <div className="flex items-center gap-1.5">
@@ -335,9 +337,9 @@ export function ActivityTimeline({ intervals, inputSamples = emptySamples, actio
       <div ref={overview} aria-label="Timeline overview" className="relative mt-1 h-7 cursor-ew-resize touch-none rounded border border-slate-200 bg-slate-100"
         onPointerDown={(event) => { if (event.button === 0) dragOverview(event, true); }}
         onPointerMove={(event) => { if (event.currentTarget.hasPointerCapture(event.pointerId)) dragOverview(event); }}>
-        <div className="pointer-events-none absolute inset-y-0 rounded-sm border border-[#355d6b] bg-[#d6e4e8]"
+        <div className="pointer-events-none absolute inset-y-0 rounded-sm border border-accent bg-accent/10"
           style={{ left: `${(from - start) / span * 100}%`, width: `${duration / span * 100}%`,
-            backgroundImage: "repeating-linear-gradient(135deg, transparent 0 4px, #bdcfd6 4px 5px)" }} />
+            backgroundImage: "repeating-linear-gradient(135deg, transparent 0 4px, #9bc6de 4px 5px)" }} />
       </div>
       {visibleApps.length > 0 && (
         <ul aria-label="App colors" className="mt-3 flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-slate-700">
@@ -386,7 +388,7 @@ export function ActivityTimeline({ intervals, inputSamples = emptySamples, actio
           </button>
         ))}
       </div>
-      <div className="mt-2 grid grid-cols-[5.75rem_minmax(0,1fr)] gap-x-2 rounded-lg border border-slate-200 bg-white p-2 sm:grid-cols-[7rem_minmax(0,1fr)] sm:p-3">
+      <div className="mt-2 grid grid-cols-[5.75rem_minmax(0,1fr)] gap-x-2 py-2 sm:grid-cols-[7rem_minmax(0,1fr)] sm:py-3">
         <div className="relative text-xs text-slate-600">
           <span className="absolute font-medium" style={{ top: laneTop.apps + 4 }}>Apps</span>
           <span className="absolute font-medium" style={{ top: laneTop.classification + 4 }}>Activity</span>
@@ -394,8 +396,8 @@ export function ActivityTimeline({ intervals, inputSamples = emptySamples, actio
           <div className="absolute top-[140px] text-[10px] leading-4 tabular-nums">
             <div className="font-medium">Peak / min</div>
             <dl aria-label="Vertical axis maxima">
-              {series.map(([label, color], index) => (
-                <div key={label} className="flex items-baseline gap-1" style={{ color, opacity: hidden.has(index) ? 0.55 : 1 }}>
+              {series.map(([label], index) => (
+                <div key={label} className="flex items-baseline gap-1" style={{ color: "#000000", opacity: hidden.has(index) ? 0.55 : 1 }}>
                   <dt>{label}</dt>
                   <dd className="font-semibold">{peakFormat.format(rates[index].max)}</dd>
                 </div>
@@ -499,7 +501,7 @@ export function ActivityTimeline({ intervals, inputSamples = emptySamples, actio
               onClick={() => { void save(() => saveAppRule(null)); }}>Remove app rule</button>
           )}
           {saving && <p role="status">Saving…</p>}
-          {saveError && <p role="alert" className="text-red-700">{saveError}</p>}
+          {saveError && <p role="alert" className="text-[#b42318]">{saveError}</p>}
         </form>
       )}
       {(saveInterval || saveAppRule) && selected === null && (

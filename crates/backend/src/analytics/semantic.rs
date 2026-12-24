@@ -73,7 +73,22 @@ impl ActivityHead {
     }
 
     fn predict(&self, embedding: &[i16]) -> Option<(usize, f64)> {
-        let probabilities = self.probabilities(&normalize(embedding)?);
+        if embedding.len() != EMBEDDING_GEMMA_2_DIMENSIONS {
+            return None;
+        }
+        let norm = embedding
+            .iter()
+            .map(|&value| f64::from(value).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        if norm <= 0.0 {
+            return None;
+        }
+        let mut normalized = [0.0_f64; EMBEDDING_GEMMA_2_DIMENSIONS];
+        for (dst, &value) in normalized.iter_mut().zip(embedding) {
+            *dst = f64::from(value) / norm;
+        }
+        let probabilities = self.probabilities(&normalized);
         let mut best = 0;
         for category in 1..probabilities.len() {
             if probabilities[category] > probabilities[best] {
@@ -277,15 +292,18 @@ mod tests {
             buckets: vec![],
         };
         use super::super::{
-            ActivityClassifier, ClassifierMode, ReportClassifier, classifier::RuleBasedClassifier,
+            ActivityClassifier, ClassifierMode, EmbeddingPredictionCache, ReportClassifier,
+            classifier::RuleBasedClassifier,
         };
         let calibration = Calibration::default();
         let app_rules = HashMap::new();
+        let cache = EmbeddingPredictionCache::default();
         let classifier = ReportClassifier {
             mode: ClassifierMode::default(),
             rules: &RuleBasedClassifier,
             calibration: &calibration,
             app_rules: &app_rules,
+            cache: &cache,
         };
         assert_eq!(
             classifier.classify(first.context.as_ref().unwrap()),
@@ -328,6 +346,7 @@ mod tests {
                 rules: &RuleBasedClassifier,
                 calibration: &correction,
                 app_rules: &rule,
+                cache: &cache,
             };
             corrected_context.tab_observation = None;
             assert_eq!(
@@ -351,5 +370,27 @@ mod tests {
             intervals[2].embedding_label,
             Some(ActivityLabel::Uncategorized)
         );
+    }
+
+    #[test]
+    fn stack_normalized_predict_matches_vec_normalize_bit_for_bit() {
+        assert_eq!(HEAD.predict(&[]), None);
+        assert_eq!(HEAD.predict(&[0; EMBEDDING_GEMMA_2_DIMENSIONS]), None);
+        assert_eq!(HEAD.predict(&[1; EMBEDDING_GEMMA_2_DIMENSIONS - 1]), None);
+
+        let sample: Vec<i16> = (0..EMBEDDING_GEMMA_2_DIMENSIONS)
+            .map(|i| ((i as i32 * 37) % 1000 - 500) as i16)
+            .collect();
+        let vec_norm = normalize(&sample).unwrap();
+        let probs = HEAD.probabilities(&vec_norm);
+        let mut expected_best = 0;
+        for c in 1..probs.len() {
+            if probs[c] > probs[expected_best] {
+                expected_best = c;
+            }
+        }
+        let (actual_best, actual_prob) = HEAD.predict(&sample).unwrap();
+        assert_eq!(actual_best, expected_best);
+        assert_eq!(actual_prob.to_bits(), probs[expected_best].to_bits());
     }
 }

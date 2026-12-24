@@ -56,24 +56,76 @@ interface ActionsPage {
   total: number;
 }
 
+const ACTIONS_PAGE_LIMIT = 1000;
+const ACTIONS_FETCH_CONCURRENCY = 4;
+
 export async function getUserActions(
   userId: string,
   query: ActionsQuery,
   signal?: AbortSignal,
 ): Promise<UserAction[]> {
-  const actions: UserAction[] = [];
-  const params = new URLSearchParams({ start: query.start, end: query.end, limit: "1000" });
-  while (true) {
-    params.set("offset", String(actions.length));
-    const page = await request<ActionsPage | UserAction[]>(
-      `/users/${encodeURIComponent(userId)}/actions?${params.toString()}`,
-      signal,
-    );
-    // The mock API returns an unpaginated array.
-    if (Array.isArray(page)) return page;
-    actions.push(...page.items);
-    if (page.items.length === 0 || actions.length >= page.total) return actions;
+  const baseUrl = `/users/${encodeURIComponent(userId)}/actions`;
+  const fetchPage = (offset: number) => {
+    const params = new URLSearchParams({
+      start: query.start,
+      end: query.end,
+      limit: String(ACTIONS_PAGE_LIMIT),
+      offset: String(offset),
+    });
+    return request<ActionsPage | UserAction[]>(`${baseUrl}?${params.toString()}`, signal);
+  };
+
+  const first = await fetchPage(0);
+  // The mock API returns an unpaginated array.
+  if (Array.isArray(first)) return first;
+  if (first.items.length === 0 || first.items.length >= first.total) {
+    return first.items;
   }
+
+  const actions: UserAction[] = [...first.items];
+  const step = first.items.length;
+  const offsets: number[] = [];
+  for (let offset = step; offset < first.total; offset += step) {
+    offsets.push(offset);
+  }
+
+  const results = new Array<ActionsPage>(offsets.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(ACTIONS_FETCH_CONCURRENCY, offsets.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < offsets.length) {
+        const current = nextIndex++;
+        const page = await fetchPage(offsets[current]);
+        if (Array.isArray(page)) {
+          results[current] = { items: page, total: page.length };
+        } else {
+          results[current] = page;
+        }
+      }
+    }),
+  );
+
+  let maxTotal = first.total;
+  let stoppedEarly = false;
+  for (const page of results) {
+    if (page.total > maxTotal) maxTotal = page.total;
+    if (page.items.length === 0) {
+      stoppedEarly = true;
+      break;
+    }
+    actions.push(...page.items);
+  }
+
+  while (!stoppedEarly && actions.length < maxTotal) {
+    const page = await fetchPage(actions.length);
+    if (Array.isArray(page)) return page;
+    if (page.total > maxTotal) maxTotal = page.total;
+    if (page.items.length === 0) break;
+    actions.push(...page.items);
+  }
+
+  return actions;
 }
 
 export interface AnalyticsQuery extends ActionsQuery {

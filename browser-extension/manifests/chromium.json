@@ -4,12 +4,35 @@
   "version": "0.1.0",
   "description": "Send active-tab and browser-focus events to your paired local TimeTracker client.",
   "minimum_chrome_version": "120",
-  "permissions": ["tabs", "storage", "alarms"],
+  "permissions": [
+    "tabs",
+    "storage",
+    "alarms"
+  ],
   "incognito": "not_allowed",
-  "background": { "service_worker": "background.js" },
-  "action": { "default_title": "Pair with TimeTracker" },
-  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Pair with TimeTracker",
+    "default_icon": {
+      "16": "icon-16.png",
+      "32": "icon-32.png",
+      "48": "icon-48.png",
+      "128": "icon-128.png"
+    }
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'none'; connect-src ws://127.0.0.1:*"
+  },
+  "icons": {
+    "16": "icon-16.png",
+    "32": "icon-32.png",
+    "48": "icon-48.png",
+    "128": "icon-128.png"
   }
 }

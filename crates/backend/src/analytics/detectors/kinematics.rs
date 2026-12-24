@@ -112,7 +112,7 @@ impl AuthenticityDetector for FittsKinematicDetector {
                     end: win_end,
                     code: "symmetric_velocity_profile".to_owned(),
                     description: format!(
-                        "Симметричный профиль скорости траекторий (t_peak/MT={mean_asymmetry:.2}, std={asymmetry_std:.3}): отсутствует фаза зрительной доводки по закону Фиттса"
+                        "Symmetric trajectory speed profile (t_peak/MT={mean_asymmetry:.2}, std={asymmetry_std:.3}): no visual correction phase detected"
                     ),
                 });
             }
@@ -127,7 +127,7 @@ impl AuthenticityDetector for FittsKinematicDetector {
                     end: win_end,
                     code: "replay_zero_tp_variance".to_owned(),
                     description: format!(
-                        "Низкая вариативность пропускной способности (cross_var_TP={cross_var_tp:.4}): признак зацикленного реплея"
+                        "Low throughput variability (cross_var_TP={cross_var_tp:.4}): possible repeated playback"
                     ),
                 });
             }
@@ -146,7 +146,7 @@ impl AuthenticityDetector for FittsKinematicDetector {
                     end: win_end,
                     code: "unnaturally_straight_trajectories".to_owned(),
                     description: format!(
-                        "Неестественно прямые траектории (L/A={mean_straightness:.3}): отсутствует физиологическая дуга"
+                        "Unnaturally straight trajectories (L/A={mean_straightness:.3}): no natural arc detected"
                     ),
                 });
             }
@@ -165,7 +165,7 @@ impl AuthenticityDetector for FittsKinematicDetector {
                     end: win_end,
                     code: "robotic_pre_click_hover".to_owned(),
                     description: format!(
-                        "Синтетический клик без фазы прицеливания (mean_hover={hover_ms:.1}мс)"
+                        "Possible synthetic click without an aiming phase (mean hover={hover_ms:.1} ms)"
                     ),
                 });
             }
@@ -178,7 +178,7 @@ impl AuthenticityDetector for FittsKinematicDetector {
                     end: win_end,
                     code: "unaligned_click_scatter".to_owned(),
                     description: format!(
-                        "Разброс кликов не коррелирует с вектором подхода курсора (alignment={mean_alignment:.2})"
+                        "Click dispersion does not correlate with the cursor approach direction (alignment={mean_alignment:.2})"
                     ),
                 });
             }
@@ -196,7 +196,7 @@ impl AuthenticityDetector for FittsKinematicDetector {
                     end: win_end,
                     code: "superhuman_throughput".to_owned(),
                     description: format!(
-                        "Синтетически высокая пропускная способность (mean_TP={mean_tp:.2} бит/с, L/A={mean_straightness:.3})"
+                        "Unusually high throughput (mean_TP={mean_tp:.2} bits/s, L/A={mean_straightness:.3})"
                     ),
                 });
             }
