@@ -5,6 +5,7 @@ import { normalizeRoleKey, roleColor } from "../roles";
 import type { TeamMemberOverview } from "../types";
 import type { WorkDay } from "../workDays";
 import { ErrorState, LoadingState } from "./Feedback";
+import { InfoTooltip } from "./InfoTooltip";
 
 const dayLabel = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const fullDayLabel = new Intl.DateTimeFormat(undefined, { dateStyle: "full" });
@@ -117,7 +118,13 @@ export function TeamDailyChart({
           )}
 
           <label className="flex items-center gap-2 text-sm text-slate-600">
-            Day starts at
+            <span className="inline-flex items-center gap-1">
+              Day starts at
+              <InfoTooltip
+                title="Day starts at"
+                text="Sets when a work day rolls over (default 04:00 so late-night work before 4 AM stays on the previous day)."
+              />
+            </span>
             <input
               type="time"
               value={boundary}

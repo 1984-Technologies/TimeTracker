@@ -1,19 +1,25 @@
-export type RangePreset = "today" | "7d" | "30d";
+import { DEFAULT_DAY_BOUNDARY } from "./workDays";
+
+export type RangePreset = "today" | "7d" | "28d";
 
 export type StoredTeamRange =
   | { kind: "preset"; preset: RangePreset }
   | { kind: "custom"; start: string; end: string };
 
-const STORAGE_KEY = "timetracker.teamRange";
+const RANGE_STORAGE_KEY = "timetracker.teamRange";
+const DAY_START_STORAGE_KEY = "timetracker.dayStart";
+const DAY_BOUNDARY_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 interface MinimalStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
 }
 
-function getSessionStorage(): MinimalStorage | null {
+function getStorage(kind: "sessionStorage" | "localStorage"): MinimalStorage | null {
   try {
-    const candidate = (globalThis as { sessionStorage?: MinimalStorage }).sessionStorage;
+    const candidate = (
+      globalThis as { sessionStorage?: MinimalStorage; localStorage?: MinimalStorage }
+    )[kind];
     return candidate && typeof candidate.getItem === "function" && typeof candidate.setItem === "function"
       ? candidate
       : null;
@@ -22,8 +28,36 @@ function getSessionStorage(): MinimalStorage | null {
   }
 }
 
-function isRangePreset(value: string | null | undefined): value is RangePreset {
-  return value === "today" || value === "7d" || value === "30d";
+function normalizePreset(value: string | null | undefined): RangePreset | null {
+  if (value === "today" || value === "7d" || value === "28d") return value;
+  if (value === "30d") return "28d";
+  return null;
+}
+
+export function readDayBoundaryPreference(searchParams: URLSearchParams): string {
+  const fromUrl = searchParams.get("dayStart");
+  if (fromUrl && DAY_BOUNDARY_RE.test(fromUrl)) return fromUrl;
+  const storage = getStorage("localStorage");
+  if (storage) {
+    try {
+      const saved = storage.getItem(DAY_START_STORAGE_KEY);
+      if (saved && DAY_BOUNDARY_RE.test(saved)) return saved;
+    } catch {
+      // Ignore storage access errors in restricted browser modes.
+    }
+  }
+  return DEFAULT_DAY_BOUNDARY;
+}
+
+export function saveDayBoundaryPreference(boundary: string): void {
+  if (!DAY_BOUNDARY_RE.test(boundary)) return;
+  const storage = getStorage("localStorage");
+  if (!storage) return;
+  try {
+    storage.setItem(DAY_START_STORAGE_KEY, boundary);
+  } catch {
+    // Ignore storage quota or privacy errors.
+  }
 }
 
 export function parseRangeFromParams(
@@ -44,8 +78,9 @@ function parseStoredRange(raw: string | null): StoredTeamRange | null {
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return null;
     const record = parsed as { kind?: unknown; preset?: unknown; start?: unknown; end?: unknown };
-    if (record.kind === "preset" && typeof record.preset === "string" && isRangePreset(record.preset)) {
-      return { kind: "preset", preset: record.preset };
+    if (record.kind === "preset" && typeof record.preset === "string") {
+      const preset = normalizePreset(record.preset);
+      if (preset) return { kind: "preset", preset };
     }
     if (
       record.kind === "custom" &&
@@ -69,9 +104,9 @@ function parseStoredRange(raw: string | null): StoredTeamRange | null {
 }
 
 export function readTeamRangePreference(searchParams: URLSearchParams): StoredTeamRange {
-  const presetParam = searchParams.get("preset");
-  if (isRangePreset(presetParam)) {
-    return { kind: "preset", preset: presetParam };
+  const preset = normalizePreset(searchParams.get("preset"));
+  if (preset) {
+    return { kind: "preset", preset };
   }
   const fromParams = parseRangeFromParams(searchParams);
   if (fromParams) {
@@ -81,10 +116,10 @@ export function readTeamRangePreference(searchParams: URLSearchParams): StoredTe
       end: new Date(fromParams.endMs).toISOString(),
     };
   }
-  const storage = getSessionStorage();
+  const storage = getStorage("sessionStorage");
   if (storage) {
     try {
-      const saved = parseStoredRange(storage.getItem(STORAGE_KEY));
+      const saved = parseStoredRange(storage.getItem(RANGE_STORAGE_KEY));
       if (saved) return saved;
     } catch {
       // Ignore storage access errors in restricted browser modes.
@@ -94,10 +129,10 @@ export function readTeamRangePreference(searchParams: URLSearchParams): StoredTe
 }
 
 export function saveTeamRangePreference(value: StoredTeamRange): void {
-  const storage = getSessionStorage();
+  const storage = getStorage("sessionStorage");
   if (!storage) return;
   try {
-    storage.setItem(STORAGE_KEY, JSON.stringify(value));
+    storage.setItem(RANGE_STORAGE_KEY, JSON.stringify(value));
   } catch {
     // Ignore storage quota or privacy errors.
   }

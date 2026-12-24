@@ -18,7 +18,9 @@ import { RoleBadge } from "../components/RoleBadge";
 import { TeamDailyChart } from "../components/TeamDailyChart";
 import { formatDetailedDuration, toDateTimeLocal } from "../lib";
 import {
+  readDayBoundaryPreference,
   readTeamRangePreference,
+  saveDayBoundaryPreference,
   saveTeamRangePreference,
   type RangePreset,
   type StoredTeamRange,
@@ -101,11 +103,7 @@ export function UsersPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const classifier: ClassifierMode = readClassifierPreference(searchParams);
-  const requestedBoundary = searchParams.get("dayStart");
-  const boundary =
-    requestedBoundary && /^([01]\d|2[0-3]):[0-5]\d$/.test(requestedBoundary)
-      ? requestedBoundary
-      : DEFAULT_DAY_BOUNDARY;
+  const boundary = readDayBoundaryPreference(searchParams);
   const workDays = useMemo(() => recentWorkDays(new Date(), boundary), [boundary]);
   const dayBoundaries = useMemo(
     () => [...workDays.map((day) => day.start), workDays[workDays.length - 1].end],
@@ -476,7 +474,7 @@ export function UsersPage() {
             [
               ["today", "Today"],
               ["7d", "7 days"],
-              ["30d", "30 days"],
+              ["28d", "4 weeks"],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -684,6 +682,7 @@ export function UsersPage() {
         members={overview.data?.members ?? []}
         boundary={boundary}
         onBoundaryChange={(value) => {
+          saveDayBoundaryPreference(value);
           const nextDays = recentWorkDays(new Date(), value);
           let nextRange: StoredTeamRange | null = null;
           if (activePreset) {

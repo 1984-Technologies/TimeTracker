@@ -25,7 +25,11 @@ import { ErrorState, LoadingState } from "../components/Feedback";
 import { RoleBadge } from "../components/RoleBadge";
 import { SensorStatusGrid } from "../components/SensorStatusGrid";
 import { toDateTimeLocal } from "../lib";
-import { parseRangeFromParams } from "../rangePreference";
+import {
+  parseRangeFromParams,
+  readDayBoundaryPreference,
+  saveDayBoundaryPreference,
+} from "../rangePreference";
 import { normalizeRoleKey } from "../roles";
 import type { ClassifierMode } from "../types";
 import { DEFAULT_DAY_BOUNDARY, recentWorkDays, workDayOnDate, type WorkDay } from "../workDays";
@@ -48,9 +52,7 @@ export function UserPage() {
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const classifier: ClassifierMode = readClassifierPreference(searchParams);
-  const requestedBoundary = searchParams.get("dayStart");
-  const boundary = requestedBoundary && /^([01]\d|2[0-3]):[0-5]\d$/.test(requestedBoundary)
-    ? requestedBoundary : DEFAULT_DAY_BOUNDARY;
+  const boundary = readDayBoundaryPreference(searchParams);
   const workDays = recentWorkDays(new Date(), boundary);
   const currentDay = workDays[workDays.length - 1];
   const initialRange = (() => {
@@ -317,7 +319,7 @@ export function UserPage() {
             </button>
             <button
               type="submit"
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-ink px-4 py-2.5 text-sm font-medium text-white transition hover:bg-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-heading px-4 py-2.5 text-sm font-medium text-white transition hover:bg-[#103653] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
             >
               <CalendarRange className="size-4" aria-hidden="true" />
               Apply
@@ -337,6 +339,7 @@ export function UserPage() {
         days={workDays.map((day, index) => ({ ...day, workMs: history.data?.[index] ?? 0 }))}
         boundary={boundary}
         onBoundaryChange={(value) => {
+          saveDayBoundaryPreference(value);
           if (dayFocus?.start === currentDay.start) {
             const days = recentWorkDays(new Date(), value);
             focusDay(days[days.length - 1]);

@@ -2,6 +2,7 @@ import { CalendarRange } from "lucide-react";
 import { formatDetailedDuration } from "../lib";
 import type { DailyWork } from "../workDays";
 import { ErrorState, LoadingState } from "./Feedback";
+import { InfoTooltip } from "./InfoTooltip";
 
 const dayLabel = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const fullDayLabel = new Intl.DateTimeFormat(undefined, { dateStyle: "full" });
@@ -27,7 +28,13 @@ export function DailyWorkChart({ days, boundary, onBoundaryChange, selectedDay, 
           </div>
         </div>
         <label className="flex items-center gap-2 text-sm text-slate-600">
-          Day starts at
+          <span className="inline-flex items-center gap-1">
+            Day starts at
+            <InfoTooltip
+              title="Day starts at"
+              text="Sets when a work day rolls over (default 04:00 so late-night work before 4 AM stays on the previous day)."
+            />
+          </span>
           <input type="time" value={boundary} required
             onChange={(event) => { if (event.currentTarget.value) onBoundaryChange(event.currentTarget.value); }}
             className="rounded-md border border-slate-300 bg-white px-2 py-1 text-sm text-ink" />
