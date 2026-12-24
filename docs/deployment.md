@@ -11,6 +11,10 @@ a full main commit SHA with a successful image build. CI must also have passed
 for that commit. The deploy workflow must first be merged into `main` for the
 button to appear.
 
+The workflow uses its own main revision's Compose file and deployment helper with
+the selected image version, so older image versions also use current deployment
+fixes.
+
 ## SSH key setup
 
 These commands assume your key is `~/.ssh/id_ed25519` on your own computer.
@@ -100,7 +104,7 @@ docker exec shiroforbes-3-caddy-1 caddy validate --config /etc/caddy/Caddyfile -
 docker exec shiroforbes-3-caddy-1 caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
 ```
 
-After pulling the images, the first deployment removes the obsolete standalone
+After loading the images, the first deployment removes the obsolete standalone
 container named `timetracker-server` to free its network alias. Caddy and the
 other `shiroforbes-3-*` containers are left running. The production stack uses a separate database
 volume named `timetracker-production_postgres_data`; it does not migrate data
@@ -117,13 +121,16 @@ An organization/package administrator must open each new package under
 - `timetracker-dashboard`
 
 This is a one-time step per package. Subsequent versions retain that visibility,
-and the server pulls public images without registry credentials. GitHub's built-in
+and the GitHub worker pulls public images without registry credentials. GitHub's built-in
 workflow token handles publishing. See [GitHub's package visibility documentation](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility).
 
 Once SSH, the shared network, and Caddy are configured, click **Run workflow**.
-The workflow copies only `compose.production.yaml` into `~/TimeTracker`, pulls
-the selected images, starts the stack with Compose, waits for container health,
-and checks the public API through Caddy. It does not rebuild on the server.
+The worker downloads the selected server/dashboard images and PostgreSQL, then
+streams a compressed Docker image archive to the VPS over SSH. It copies
+`compose.production.yaml` into `~/TimeTracker`, loads the images, starts the stack
+with image pulling disabled, waits for container health, and checks the public API
+through Caddy. The VPS needs no registry access or external DNS lookups for image
+downloads. Its DNS configuration and the other applications' networks are retained.
 Docker Compose must support `up --wait` (Compose v2.18+).
 
 On the first deployment, it creates `~/TimeTracker/production.env` with mode 600

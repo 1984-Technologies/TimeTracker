@@ -106,7 +106,8 @@ jobs:
             docker tag "$image:local" "ghcr.io/$IMAGE_OWNER/$image:sha-$IMAGE_SHA"
           done
           docker network create "$CADDY_NETWORK"
-          docker compose -f compose.production.yaml up -d --no-build --wait --wait-timeout 180
+          docker pull postgres:16-alpine
+          bash .github/deploy/deploy-server.sh "$PWD" "$IMAGE_SHA" "$IMAGE_OWNER" "$CADDY_NETWORK"
       - name: Check HTTPS dashboard, API, and gRPC routing
         run: |
           cat > "$RUNNER_TEMP/Caddyfile" <<'EOF'
