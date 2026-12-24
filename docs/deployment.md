@@ -121,17 +121,17 @@ An organization/package administrator must open each new package under
 - `timetracker-dashboard`
 
 This is a one-time step per package. Subsequent versions retain that visibility,
-and the GitHub worker pulls public images without registry credentials. GitHub's built-in
+and the VPS pulls public images without registry credentials. GitHub's built-in
 workflow token handles publishing. See [GitHub's package visibility documentation](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility).
 
 Once SSH, the shared network, and Caddy are configured, click **Run workflow**.
-The worker downloads the selected server/dashboard images and PostgreSQL, then
-uploads a compressed Docker image archive to the VPS over SCP and loads it from
-the completed file. Upload and import have separate time limits. It copies
-`compose.production.yaml` into `~/TimeTracker`, loads the images, starts the stack
-with image pulling disabled, waits for container health, and checks the public API
-through Caddy. The VPS needs no registry access or external DNS lookups for image
-downloads. Its DNS configuration and the other applications' networks are retained.
+The worker copies `compose.production.yaml` into `~/TimeTracker` and runs the
+deployment helper over SSH. The VPS pulls the selected server/dashboard images
+and PostgreSQL, retrying failed downloads up to three times. Completed layers are
+reused. The job allows 45 minutes for a slow initial download. All images must be
+available before the old container is replaced. Compose then starts with pulling
+disabled, waits for container health, and the worker checks the public API through
+Caddy. Server DNS and the other applications' networks are retained.
 Docker Compose must support `up --wait` (Compose v2.18+).
 
 On the first deployment, it creates `~/TimeTracker/production.env` with mode 600
