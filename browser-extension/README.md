@@ -1,13 +1,32 @@
 # TimeTracker browser extension
 
-TypeScript WebExtension for [issue #32](https://github.com/1984-Technologies/TimeTracker/issues/32).
-It observes selected tabs in each browser window, optional active-tab titles, and
-browser focus, then sends the three v1 event kinds directly to the **local Rust client**.
-It does not upload to the central backend or collect URLs/domains.
+TypeScript WebExtension for Chromium 120+ and Firefox 128+. It observes selected
+tabs in each browser window, HTTP(S) hostnames, optional active-tab titles, and
+browser focus, then sends events to the **local Rust desktop client**. The client
+uploads them to the central server. Full URLs, paths, query strings, and fragments
+are not sent; hostnames are included even when title collection is disabled.
 
-## Build and load
+## Download and load
 
-Requires Node.js 22+ and npm. From this directory:
+Open a successful **main** run in [CI & Release](https://github.com/1984-Technologies/TimeTracker/actions/workflows/ci.yml)
+and download the `browser-extensions` artifact under **Artifacts** (GitHub sign-in
+required). Extract the artifact ZIP, then extract `browser-extension-chromium.zip`
+or `browser-extension-firefox.zip` into a directory you will keep. Version-tag
+builds also attach these ZIPs to [GitHub Releases](https://github.com/1984-Technologies/TimeTracker/releases).
+
+* **Chromium 120+**: open `chrome://extensions`, enable **Developer mode**, choose
+  **Load unpacked**, and select the extracted directory containing `manifest.json`.
+* **Firefox 128+**: open `about:debugging#/runtime/this-firefox`, choose
+  **Load Temporary Add-on**, and select the extracted `manifest.json`.
+  Temporary add-ons are removed when Firefox exits; persistent distribution requires signing.
+
+These downloads need no Node.js installation. Start and register the desktop
+client on the same computer, then follow the pairing instructions below.
+
+## Build from source
+
+Requires Node.js 22+ and npm. Clone the repository if needed, then from
+`browser-extension/`:
 
 ```sh
 npm ci
@@ -40,7 +59,7 @@ Firefox's manifest declares `browsingActivity` transmission for its data consent
    separate from your account password and device-upload credentials.
 3. Paste the token in the extension's options. It must be canonical unpadded
    Base64URL for exactly 32 bytes (43 characters). Surrounding paste whitespace is
-   trimmed. Match any listener port override and choose **Save and Connect**.
+   trimmed. Match any listener port override and choose **Save and connect**.
 4. Wait for **Connected**. Collection starts only after the client authenticates
    `hello` and returns `ready`. Active-tab titles are off by default; enable them
    explicitly if desired.
@@ -51,11 +70,12 @@ removes the saved credential and closes the socket. Settings are restored after
 restart; saving a replacement reconnects without changing source identity.
 
 Enable **Use local embeddings** in the same settings screen to download the
-model on the paired desktop client. The setting takes effect on the active
-connection. Turn it off to stop embedding while keeping the downloaded model.
+model and native runtime on the paired desktop client (about 335 MB on Linux x64).
+The setting takes effect on the active connection. Inference runs locally after
+setup. Turn it off to stop embedding while keeping the downloaded files.
 
 After **regenerating the token in the client**, paste the new value and choose
-**Save and Connect**. An `invalid_token` error pauses automatic retries (including
+**Save and connect**. An `invalid_token` error pauses automatic retries (including
 worker and browser restarts) until you replace the saved token or choose **Retry connection**.
 The pairing screen explains this. A policy close (1008) also pauses retries.
 Client-unreachable status means to check the running client, port and origin
@@ -76,8 +96,8 @@ allowlist; failed upgrades may not expose the rejection reason to the browser.
 * Events preserve IDs and observation time (`Date.now()` Unix milliseconds).
   Focus loss uses `window_id: null`, never a browser's negative sentinel. A tab
   activation is sent even before its title becomes available; only the selected
-  tab's title changes are reported. Closure, replacement and movement update the
-  selected-tab cache. Private browsing is disabled in the manifests and excluded
+  tab's title/domain changes are reported. Closure, replacement and movement
+  update the selected-tab cache. Private browsing is disabled in the manifests and excluded
   from queried snapshots.
 * After every `ready`, query current active tabs and focus, then continue live
   events. Snapshot/lookup races cannot overwrite newer observations. No event
@@ -108,7 +128,7 @@ can read/change credentials through runtime messages.
 `npm test` covers event/lookup races, closure/replacement, identity lifetimes,
 authentication gating, token replacement/forget/retry, backoff, buffer limits,
 UTF-8 message limits, heartbeat cleanup, options DOM behavior and a real loopback
-WebSocket handshake. For manual integration after #57/#58 land: pair in each
+WebSocket handshake. For manual integration: pair in each
 browser, switch tabs/windows, change a selected title, close/replace tabs, disable
 titles, restart the client, restart the worker, rotate the client token, and
 forget/re-pair. Confirm client observations and source IDs without logging tokens.
