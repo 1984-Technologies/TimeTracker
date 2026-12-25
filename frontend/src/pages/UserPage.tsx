@@ -4,7 +4,7 @@ import {
   CalendarRange,
   Clock,
 } from "lucide-react";
-import { lazy, Suspense, useMemo, useState, type FormEvent } from "react";
+import { lazy, Suspense, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
   getDailyWork,
@@ -78,6 +78,8 @@ export function UserPage() {
   const [dayFocus, setDayFocus] = useState<{ start: number; revision: number } | null>(() =>
     initialRange.dayStart !== null ? { start: initialRange.dayStart, revision: 1 } : null,
   );
+  const pageRef = useRef<HTMLElement>(null);
+  const [loadingMinHeight, setLoadingMinHeight] = useState(0);
   const dayBoundaries = [...workDays.map((day) => day.start), currentDay.end];
   const [excludedDevices, setExcludedDevices] = useState<Set<string>>(() => new Set());
   const appliedRange = useMemo(
@@ -98,6 +100,8 @@ export function UserPage() {
       start: new Date(Date.parse(appliedRange.start) - HEARTBEAT_TIMEOUT_MS).toISOString(),
       end: appliedRange.end,
     }, signal),
+    // Keep the device controls in place while the requested day's data loads.
+    placeholderData: (previous, query) => query?.queryKey[1] === userId ? previous : undefined,
     enabled: Boolean(userId),
   });
 
@@ -148,6 +152,7 @@ export function UserPage() {
   const roleBenchmark = useQuery({
     queryKey: ["role-benchmark", userId, appliedRange.start, appliedRange.end, classifier],
     queryFn: ({ signal }) => getUserRoleBenchmark(userId, appliedRange, classifier, signal),
+    placeholderData: (previous, query) => query?.queryKey[1] === userId ? previous : undefined,
     enabled: Boolean(userId && user?.role),
   });
   const orderedActions = useMemo(
@@ -201,14 +206,21 @@ export function UserPage() {
 
   function focusDay(day: WorkDay) {
     const next = dayRange(day);
+    setLoadingMinHeight(pageRef.current?.getBoundingClientRect().height ?? 0);
     setDayFocus((current) => ({ start: day.start, revision: (current?.revision ?? 0) + 1 }));
     setDraftRange(next);
     setRange(next);
     syncRangeUrl(next);
   }
 
+  const actionsLoading = actions.isPending || actions.isPlaceholderData;
+  const rangeLoading = actionsLoading || analytics.isPending;
+
   return (
-    <section>
+    <section
+      ref={pageRef}
+      style={rangeLoading && loadingMinHeight > 0 ? { minHeight: loadingMinHeight } : undefined}
+    >
       <Link
         to="/"
         className="mb-7 inline-flex items-center gap-2 text-sm font-medium text-slate-500 transition-colors hover:text-ink"
@@ -328,10 +340,11 @@ export function UserPage() {
         </form>
       </div>
 
-      {analytics.isSuccess && (
+      {(analytics.isPending || analytics.isSuccess) && (
         <AnalyticsSummary
           report={analytics.data}
           roleBenchmark={roleBenchmark.data?.benchmark ?? null}
+          benchmarkPending={roleBenchmark.isPlaceholderData}
         />
       )}
 
@@ -369,7 +382,7 @@ export function UserPage() {
         error={history.error}
       />
 
-      {actions.isPending ? (
+      {actionsLoading ? (
         <div className="overflow-hidden border-t border-black/10">
           <LoadingState label="Loading activity…" />
         </div>
