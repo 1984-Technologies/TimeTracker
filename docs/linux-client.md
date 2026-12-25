@@ -1,7 +1,9 @@
 # Linux client
 
-Download `timetracker-client-linux-x64` from a successful **Linux client** run in
-GitHub Actions. Extract the downloaded ZIP, then unpack its tarball:
+Download `timetracker-client-linux-x64` from a successful **main** run in
+[Linux client](https://github.com/1984-Technologies/TimeTracker/actions/workflows/linux-client.yml).
+Sign in to GitHub and find it under **Artifacts** (retained for 30 days). Extract
+the downloaded ZIP, then unpack its tarball:
 
 ```sh
 tar -xzf timetracker-client-linux-x64.tar.gz
@@ -15,8 +17,10 @@ older glibc versions are not supported.
 ## Runtime requirements
 
 Run the app in your graphical desktop session, with an available, unlocked
-Secret Service keyring. KDE/Hyprland desktop sensors use the host's session
-services and input permissions directly. A container is not needed for the client.
+Secret Service keyring. Desktop sensors currently support KDE Plasma on Wayland
+and Hyprland, using the host's session services and input permissions directly.
+Other Linux desktop sessions do not start desktop sensors. A container is not
+needed for the client.
 
 On Debian/Ubuntu, install the runtime libraries if they are missing:
 
@@ -41,14 +45,29 @@ window, open the registration link, sign in to the dashboard, create/select a us
 under **Devices**, and approve the device. Default login: `admin` /
 `change-me-local-only`, unless changed on the server. Collection starts after approval.
 
-For a remote server:
+For a hosted server using the production HTTPS gateway:
 
 ```sh
-TIMETRACKER_HTTP_URL=http://192.168.1.20:8239 \
-GRPC_SERVER_ADDR=http://192.168.1.20:50051 \
-TIMETRACKER_FRONTEND_URL=http://192.168.1.20:5173 \
+TIMETRACKER_HTTP_URL=https://tracker.example.com/backend \
+GRPC_SERVER_ADDR=https://tracker.example.com \
+TIMETRACKER_FRONTEND_URL=https://tracker.example.com \
 ./timetracker-client
 ```
 
-Replace the IP with your server's hostname/IP. The dashboard is at
-`http://<server-host>:5173`. These HTTP examples are for local/trusted networks.
+Replace `tracker.example.com` with your actual server hostname and port, if any.
+Dashboard sessions require HTTPS outside localhost/loopback; setting a LAN IP
+alone does not enable remote dashboard sign-in. See the
+[production deployment guide](https://github.com/1984-Technologies/TimeTracker/blob/main/docs/deployment.md)
+for the HTTPS gateway setup.
+
+## Keep collecting and connect your browser
+
+Keep the client running to collect activity. When a system tray is available,
+closing the window hides it; use **Open TimeTracker** in the tray to reopen it and
+**Quit TimeTracker** to stop collection. Without a tray, closing the window exits.
+
+To add browser activity, install the extension and pair it using **Copy token**
+under **Connect your browser** in the client window. The extension talks to this
+client on `127.0.0.1:50052`, even when the central server is remote. See the
+[extension instructions](https://github.com/1984-Technologies/TimeTracker/blob/main/browser-extension/README.md)
+for downloads, loading, pairing, and optional local embeddings.

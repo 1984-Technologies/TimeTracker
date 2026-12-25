@@ -1,134 +1,69 @@
-# TimeTracker 
+# TimeTracker
 
-Nothing special. Just another time tracker written in Rust.
+TimeTracker is an ecosystem that collects desktop and browser activity and presents analytics in a web dashboard.
+The project has three parts:
 
-For the hosted server, see [manual deployment from GitHub Actions](docs/deployment.md).
-Main builds publish versioned server/dashboard images to GHCR; the **Deploy server**
-button updates the remote stack behind the existing Caddy HTTPS endpoint.
+| Part | What it does | Where it runs |
+| --- | --- | --- |
+| **Server** | Rust backend, PostgreSQL, and a React dashboard. Approves devices, receives activity over gRPC, and shows users, timelines, daily work totals, and activity classifications. | One computer or a hosted server; open the dashboard in a browser. |
+| **Client** | Rust/Tauri desktop app. Registers the device, collects focused applications, and keyboard/mouse activity, accepts browser events, and uploads activity to the server. | Each computer being tracked, in the signed-in user's desktop session. |
+| **Browser extension** | Sends selected-tab changes, HTTP(S) hostnames, browser focus, and optionally tab titles to the paired local client. | Each browser profile being tracked, on the same computer as the client. |
 
-## Start the project
+Data flows from **extension → local client → server → dashboard**. Desktop sensors
+also feed the client directly.
 
-Three Compose configurations, with fixed ports: dashboard `5173`, API `8239`,
-gRPC `50051`. Run from the repository root.
+## Downloads
 
-### A — Server and dashboard
+The [latest release](https://github.com/1984-Technologies/TimeTracker/releases/latest)
+includes ready-to-use Linux and Windows clients and both browser extensions.
+These links always point to the latest release:
+
+| Component | Download |
+| --- | --- |
+| Linux x86-64 client | [client-linux-amd64](https://github.com/1984-Technologies/TimeTracker/releases/latest/download/client-linux-amd64) |
+| Windows x64 client | [timetracker-client-windows-x64.zip](https://github.com/1984-Technologies/TimeTracker/releases/latest/download/timetracker-client-windows-x64.zip) |
+| Chromium extension | [browser-extension-chromium.zip](https://github.com/1984-Technologies/TimeTracker/releases/latest/download/browser-extension-chromium.zip) |
+| Firefox extension | [browser-extension-firefox.zip](https://github.com/1984-Technologies/TimeTracker/releases/latest/download/browser-extension-firefox.zip) |
+
+## Run the server
+
+Run from the repository root:
 
 ```sh
 docker compose -f compose.server.yaml up --build
 ```
 
-Starts PostgreSQL, the server, and the dashboard. The server prints the dashboard
-link and hostname to enter in the client. For remote clients, prefix the command
-with `SERVER_HOST=192.168.1.20` using your server's IP/hostname.
+This starts PostgreSQL, the Rust backend, and the dashboard. Open
+[http://localhost:5173](http://localhost:5173) and sign in with **admin** /
+**change-me-local-only** for the local setup. The HTTP API is available on port
+`8239` and gRPC uploads on port `50051`.
 
-The **Server Docker images** workflow also produces ready-to-load server and
-dashboard image artifacts. See [using CI-built images](docs/server-images.md) to
-start Compose with `--no-build` instead of compiling locally.
+### Use prebuilt server images
 
-### B — Native client (recommended)
-
-Download `timetracker-client-linux-x64` from the **Linux client** workflow or
-`timetracker-client-windows-x64` from **Windows client** in GitHub Actions. Both
-workflows build on pushes to `main` and this feature branch, pull requests, tags,
-and manual runs.
-
-For Linux, extract the ZIP and its tarball, then run `./timetracker-client` in your
-desktop session. For Windows, extract the ZIP and open `TimeTracker.exe`. Both
-default to the local server; approve the device through the dashboard after opening
-the client's registration link. See the [Linux instructions](docs/linux-client.md)
-and [Windows instructions](docs/windows-client.md) for runtime requirements and
-remote server addresses.
-
-Native clients use your desktop session directly, without container display,
-D-Bus, or input-device mounts. Linux still needs GUI libraries and host input
-permissions; a local Rust build is not required.
-
-### Optional — Client container (Linux)
+Download `timetracker-server-image` and `timetracker-dashboard-image` from the
+same successful [Server Docker images](https://github.com/1984-Technologies/TimeTracker/actions/workflows/server-images.yml)
+run. Extract the artifact ZIPs and load the archives:
 
 ```sh
-docker compose -f compose.client.yaml run --build --rm client
+docker load --input timetracker-server.tar.gz
+docker load --input timetracker-dashboard.tar.gz
 ```
 
-Enter the server hostname/IP at the prompt; Enter uses `localhost`. Alternatively,
-set `SERVER_HOST` and use `docker compose -f compose.client.yaml up --build`.
-Copy the registration link from the client window into your browser, sign in,
-and approve the device under **Devices**. Collection starts after approval.
-
-### C — Server and client together (Linux)
+From a checkout matching that workflow run's commit, start the stack:
 
 ```sh
-docker compose -f compose.both.yaml up --build
+docker compose -f compose.server.yaml up --no-build
 ```
 
-Starts both, configures the client for the local server, and approves it as
-**Local user** automatically. Dashboard: `http://localhost:5173`.
+### Stop the server
 
-Login defaults to `admin` / `change-me-local-only`. These configurations use a fixed
-development signing key; set `JWT_SECRET` and `INITIAL_ADMIN_PASSWORD` for other uses.
-Database and client identity are kept in named volumes. Ctrl+C stops the stack;
-`docker compose -f <configuration>.yaml down` removes its containers.
-
-The client containers require a Linux graphical session (KDE/Hyprland for desktop
-sensors). They share the host display, session sockets, and input devices.
-UID/GID default to `1000`; set
-`LOCAL_UID`/`LOCAL_GID` to your user/group IDs if different. Sensor access follows
-your host user's permissions. No host Rust, Node.js, Python, or launch scripts needed.
-
-### Windows
-
-Use the native Windows executable for desktop tracking. The **Windows client**
-GitHub Actions workflow builds it on pushes to `main` and this feature branch,
-pull requests, version tags, and manual runs. Download the
-`timetracker-client-windows-x64` artifact from a successful run and extract it.
-
-Start the backend with `docker compose -f compose.server.yaml up --build` in
-Docker Desktop (Linux containers), then double-click `TimeTracker.exe` and approve
-the device in the dashboard. No local Rust build is required. The executable
-requires the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
-See [Windows client instructions](docs/windows-client.md) for remote servers and
-the registration steps.
-
-## Building
-
-Install Rust and the Protobuf compiler (`protoc`), and make sure both are available in `PATH`.
-CI uses protoc 34.0. Building the graphical client requires `--features desktop-ui`.
-On Debian/Ubuntu, install the native build dependencies with:
+Press Ctrl+C to stop the foreground stack. To remove its containers:
 
 ```sh
-sudo apt-get install build-essential pkg-config protobuf-compiler libinput-dev libudev-dev libwebkit2gtk-4.1-dev libxdo-dev
+docker compose -f compose.server.yaml down
 ```
 
-Then run `cargo check --workspace --all-targets` and `cargo test --workspace`.
-
-The client reads its HTTP API from `TIMETRACKER_HTTP_URL` (default: `http://localhost:8239`),
-dashboard from `TIMETRACKER_FRONTEND_URL` (default: `http://localhost:5173`), and gRPC
-server from `GRPC_SERVER_ADDR` (default: `127.0.0.1:50051`). Compose configures these together.
-
-
-## Roadmap
-![roadmap of the project](assets/TimeTracker-Roadmap.jpg)
-
-## Configuration (Environment Variables)
-
-The backend service is configured via environment variables:
-
-| Variable | Description | Example |
-| :--- | :--- | :--- |
-| `DATABASE_URL` | PostgreSQL connection string | `postgres://postgres:postgres@localhost:5432/timetracker` |
-| `JWT_SECRET` | Required unpadded base64url secret containing at least 32 random bytes | Generate as shown below |
-| `DASHBOARD_ORIGIN` | Allowed HTTP(S) dashboard origin | `http://localhost:5173` (default) |
-| `GRPC_BIND_ADDR` | Socket address for gRPC Metrics Server | `0.0.0.0:50051` (or `127.0.0.1:50051`) |
-| `HTTP_BIND_ADDR` | Socket address for HTTP Dashboard API | `0.0.0.0:8080` (or `127.0.0.1:8080`) |
-
-### Example `.env` file:
-```env
-DATABASE_URL=postgres://postgres:postgres@localhost:5432/timetracker
-GRPC_BIND_ADDR=0.0.0.0:50051
-HTTP_BIND_ADDR=0.0.0.0:8080
-```
-
-The client reads `GRPC_SERVER_ADDR` for the upload server address (default:
-`127.0.0.1:50051`).
+Database data persists in a named volume.
 
 The backend applies `crates/backend/schema.sql` at startup. On an existing database,
 the compact daily-work signal migration adds a stored generated column and indexes;
@@ -136,60 +71,113 @@ PostgreSQL must rewrite the events table and may block writes while it does so.
 Back up the database and allow a maintenance window before the first startup with
 this schema. Existing events are preserved, and the migration can be rerun.
 
-Generate and export the signing secret before starting a backend outside Compose:
+For hosted deployments with HTTPS and versioned GHCR images, see
+[production deployment](docs/deployment.md). For uses beyond the local demo, set
+`JWT_SECRET` and `INITIAL_ADMIN_PASSWORD` instead of the development defaults.
+
+## Environment variables
+
+Set variables before starting the server or client; restart the process after
+changing them. Native executables read their process environment and do not load
+`.env` files automatically. Compose reads `.env` for values referenced by its
+configuration.
+
+### Server
+
+These variables configure the backend directly. The Compose column describes
+`compose.server.yaml`; **required** means there is no default when running the
+backend executable itself.
+
+| Variable | Backend default | Local Compose value | Purpose |
+| --- | --- | --- | --- |
+| `DATABASE_URL` | Required | `postgres://postgres:postgres@db:5432/app_db` | PostgreSQL connection string. |
+| `JWT_SECRET` | Required | Fixed development key | Unpadded base64url signing secret containing at least 32 random bytes. |
+| `INITIAL_ADMIN_USERNAME` | Required | `admin` | Username for the first administrator. |
+| `INITIAL_ADMIN_PASSWORD` | Required | `change-me-local-only` | Password for the first administrator. |
+| `HTTP_BIND_ADDR` | Required | `0.0.0.0:8080` | HTTP API listener; Compose publishes it on host port `8239`. |
+| `GRPC_BIND_ADDR` | Required | `0.0.0.0:50051` | gRPC upload listener. |
+| `DASHBOARD_ORIGIN` | `http://localhost:5173` | `http://${SERVER_HOST:-localhost}:5173` | Exact allowed dashboard origin, including scheme and port. Remote dashboard sign-in requires HTTPS. |
+| `RUST_LOG` | `info,timetracker_backend=debug` | Not passed through | Backend log filter, e.g. `info` or `timetracker_backend=debug`. |
+
+Initial admin credentials are used only when no administrator accounts exist.
+Changing these variables does not reset an existing password; use the dashboard's
+**Admins** page.
+
+For the local server stack, put overrides in a repository-root `.env`:
+
+```dotenv
+INITIAL_ADMIN_USERNAME=admin
+INITIAL_ADMIN_PASSWORD=choose-a-strong-password
+JWT_SECRET=<your-unpadded-base64url-secret>
+```
+
+
+Then use the normal `docker compose -f compose.server.yaml up --build` command.
+This Compose file accepts `JWT_SECRET`, `INITIAL_ADMIN_USERNAME`,
+`INITIAL_ADMIN_PASSWORD`, and `SERVER_HOST` from `.env` or the shell. Its database
+URL, listener addresses, and dashboard origin are set in the Compose file;
+changing other backend variables requires a Compose override or a direct backend
+launch. For example, putting `HTTP_BIND_ADDR` in `.env` alone does not change the
+published API port.
+
+Production Compose additionally uses these deployment settings:
+
+| Variable | Purpose |
+| --- | --- |
+| `POSTGRES_PASSWORD` | Required database password; also used in the backend connection string. |
+| `PUBLIC_URL` | Public dashboard HTTPS origin; defaults to `https://shiroforbes.ru:22239` in the supplied production configuration. Sets `DASHBOARD_ORIGIN`. |
+| `IMAGE_OWNER` | Required GHCR owner for the server and dashboard images. |
+| `IMAGE_SHA` | Required commit SHA used in image tags (`sha-<commit>`). |
+| `CADDY_NETWORK` | Required existing Docker network shared with Caddy. |
+
+The deployment workflow stores persistent settings in `production.env` and the
+image/network selection in `release.env`. See [production deployment](docs/deployment.md)
+for their use. `SERVER_HOST` only controls the local stack's printed addresses
+and dashboard origin; it does not configure HTTPS.
+
+### Client
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `TIMETRACKER_HTTP_URL` | `http://localhost:8239` | HTTP API base URL for device registration and authentication. |
+| `TIMETRACKER_FRONTEND_URL` | `http://localhost:5173` | Dashboard URL used in the device approval link. Must match the dashboard you use to approve the device. |
+| `GRPC_SERVER_ADDR` | `127.0.0.1:50051` | Upload endpoint; accepts `host:port` or an HTTP(S) URL. Use an `https://` URL for TLS. |
+| `TIMETRACKER_STATE_DIR` | OS-dependent | Override the directory for device identity, browser pairing token, and cached model files. |
+| `TIMETRACKER_BROWSER_ADDR` | `127.0.0.1:50052` | Browser-event listener; must be a loopback socket address. For the bundled extension, keep `127.0.0.1` and match the port in its settings. |
+| `TIMETRACKER_BROWSER_ORIGINS` | All supported extension origins | Optional comma-separated list of exact allowed extension origins, such as `chrome-extension://<extension-id>`. Ordinary web origins remain disallowed. |
+| `TIMETRACKER_EMBEDDINGS_URL` | Unset | Use an existing local embedding server instead of the managed runtime, e.g. `http://127.0.0.1:9931`. Must be an HTTP origin with a numeric loopback address, without an API path. The client adds `/v1/embeddings`; the extension's **Use local embeddings** setting still controls inference. |
+| `TIMETRACKER_COLLECT_WINDOW_TITLES` | Enabled | KDE desktop adapter only: `0`, `false`, `no`, or `off` disables window-title collection. Does not control browser titles. |
+| `TIMETRACKER_AUTO_APPROVE` | Disabled | `1` enables the local demo's automatic device approval. Requires `INITIAL_ADMIN_USERNAME` and `INITIAL_ADMIN_PASSWORD` for an unregistered device. |
+
+Default identity/model storage is `$XDG_STATE_HOME/timetracker` on Linux, falling
+back to `~/.local/state/timetracker`; on Windows it is `%LOCALAPPDATA%\TimeTracker`.
+Without `TIMETRACKER_STATE_DIR`, the browser pairing token on Linux is stored
+separately at `~/.timetracker_browser_token`. Credentials remain in the OS
+credential store.
+
+For a hosted server using the production HTTPS gateway, set all three server
+addresses. Replace `tracker.example.com` with your actual hostname and port.
+
+Linux:
 
 ```sh
-export JWT_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')"
+TIMETRACKER_HTTP_URL=https://tracker.example.com/backend \
+TIMETRACKER_FRONTEND_URL=https://tracker.example.com \
+GRPC_SERVER_ADDR=https://tracker.example.com \
+./client-linux-amd64
 ```
 
-Admin and device logins return 15-minute bearer tokens. Management and activity reads require
-an admin token; uploads require a device token matching the batch and every event's device ID.
-Use HTTPS in production. Override the development Compose signing key with `JWT_SECRET`.
-
-## Windows desktop adapters
-
-`timetracker_client::adapters::windows::default_adapters()` returns five
-`DesktopAdapter` implementations for the focused application/title, idle state,
-keyboard presses, mouse clicks and mouse movement. The module and its Win32
-dependency are compiled only on Windows.
-The platform-wide `adapters::default_adapters()` factory selects these adapters
-automatically for the client on Windows.
-
-Run the adapters in the interactive user's Windows session. Focus is sampled
-every 500 ms; `app_id` is the lowercase full executable path and `title` is
-optional. Changes to the title of the same application produce new observations.
-Idle is sampled every second using the session's last-input timer, with a default
-threshold of 60 seconds; use `IdleAdapter::new(Duration)` to configure it.
-Polling adapters publish the initial state and subsequent changes.
-
-Input uses low-level Windows hooks on dedicated message-pump threads. Keyboard
-events carry decimal Win32 virtual-key codes without translating them into text.
-Mouse events carry button names (`Left`, `Right`, `Middle`, `X1`, `X2`) and screen
-coordinates, including negative coordinates on multi-monitor desktops. Adapter status reports API
-failures, inaccessible desktops/processes and input queue overflow. Polling
-adapters recover automatically when sampling becomes available again. Hooks are
-released when their adapter stops. Shutdown also interrupts a blocked output send.
-Signals are limited to the accessible desktop/session; services, secure desktops
-and protected processes may be unavailable. Focus polling can miss windows that
-appear for less than one polling interval.
-
-The standalone smoke example runs the adapters directly without a backend:
+Windows PowerShell (from the extracted client directory):
 
 ```powershell
-cargo run -p timetracker-client --example windows_adapter_smoke -- 20
+$env:TIMETRACKER_HTTP_URL = 'https://tracker.example.com/backend'
+$env:TIMETRACKER_FRONTEND_URL = 'https://tracker.example.com'
+$env:GRPC_SERVER_ADDR = 'https://tracker.example.com'
+.\TimeTracker.exe
 ```
 
-Switch windows, change a window title, type, click and move the mouse. The example
-uses a three-second idle threshold, prints observations/statuses, then stops.
-
-```powershell
-cargo test -p timetracker-client --lib
-cargo test -p timetracker-client --lib interactive_windows_session -- --ignored --nocapture
-```
-
-The second command needs an unlocked interactive Windows session. Leave the
-desktop untouched while it opens a disposable window, changes its Unicode title,
-waits for the idle transition, injects F24 and a mouse click into that window,
-checks all five observation types and the return to active, then closes the window.
-It runs the platform factory through the collection supervisor and checks that
-shutdown completes. It is ignored in unattended test runs.
+The central server address does not change the extension's local connection to
+the desktop client. Linux desktop/session variables are inherited from your
+signed-in session. If using the optional Linux client container, `SERVER_HOST`
+selects its HTTP/gRPC host, and `LOCAL_UID` / `LOCAL_GID` select its user (both
+default to `1000`).
