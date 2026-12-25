@@ -79,23 +79,24 @@ impl AuthenticityDetector for BrowserBehaviorDetector {
             return None;
         }
 
-        let mut total_browser_buckets: usize = 0;
-        let mut total_switch_count: usize = 0;
+        let mut has_evaluable_run = false;
         let mut evidence_intervals: Vec<EvidenceInterval> = Vec::new();
 
         for run in &browser_runs {
-            total_browser_buckets += run.iter().map(|seg| seg.buckets.len()).sum::<usize>();
+            let run_buckets: usize = run.iter().map(|seg| seg.buckets.len()).sum();
             let (switch_count, switch_evidence) = self.detect_periodic_tab_switching(run);
-            total_switch_count += switch_count;
+            if switch_count >= self.min_tab_switches
+                || run_buckets >= self.min_static_tab_motion_buckets
+            {
+                has_evaluable_run = true;
+            }
             evidence_intervals.extend(switch_evidence);
             evidence_intervals.extend(self.detect_static_tab_synthetic_motion(run));
         }
 
-        // Проверка достаточности телеметрии: не возвращаем 100% при единичном сегменте без данных.
-        if evidence_intervals.is_empty()
-            && total_switch_count < self.min_tab_switches
-            && total_browser_buckets < self.min_static_tab_motion_buckets
-        {
+        // Проверка достаточности телеметрии: несколько независимых коротких серий,
+        // разделённых Idle/разрывом, не складываются в «достаточное покрытие».
+        if evidence_intervals.is_empty() && !has_evaluable_run {
             return None;
         }
 
@@ -292,7 +293,7 @@ impl BrowserBehaviorDetector {
                 j += 1;
             }
             let duration_factor =
-                0.65 + 0.35 * linear_ramp(unique_switches.len() as f64, 6.0, 12.0);
+                0.55 + 0.45 * linear_ramp(unique_switches.len() as f64, 6.0, 12.0);
             for hit in &hits[i..j] {
                 let evidence =
                     self.config.cap_periodic_tab_switching * hit.strength * duration_factor;
@@ -381,8 +382,9 @@ impl BrowserBehaviorDetector {
         let end = run.last().unwrap().end();
         let total_span_sec = (end - start).as_seconds_f64().max(10.0);
         let density = (run.len() as f64 * 10.0) / total_span_sec;
-        let mean_moves =
-            run.iter().map(|b| b.mouse_move_count as f64).sum::<f64>() / (run.len() as f64);
+        let counts: Vec<f64> = run.iter().map(|b| b.mouse_move_count as f64).collect();
+        let (mean_moves, std_moves) = super::mean_and_std(&counts);
+        let move_cv = std_moves / mean_moves.max(1.0);
 
         // Защита от ложноположительных срабатываний на редких движениях при чтении документации/PDF.
         if density < 0.45 || mean_moves < 15.0 {
@@ -391,7 +393,10 @@ impl BrowserBehaviorDetector {
 
         let density_strength = linear_ramp(density, 0.45, 0.90);
         let move_strength = linear_ramp(mean_moves, 15.0, 45.0);
-        let strength = (0.55 + 0.45 * 0.5 * (density_strength + move_strength)).clamp(0.0, 1.0);
+        let regularity_strength = linear_ramp_down(move_cv, 0.70, 0.25);
+        let strength = (0.35
+            + 0.65 * (0.40 * density_strength + 0.25 * move_strength + 0.35 * regularity_strength))
+            .clamp(0.0, 1.0);
         let duration_factor = 0.60
             + 0.40
                 * linear_ramp(
@@ -546,7 +551,7 @@ mod tests {
             .expect("verdict must be produced");
 
         assert!(
-            verdict.human_confidence < 0.35,
+            verdict.human_confidence < 0.55,
             "expected low confidence for periodic tab switcher, got {}",
             verdict.human_confidence
         );
@@ -585,7 +590,7 @@ mod tests {
             .expect("verdict must be produced");
 
         assert!(
-            verdict.human_confidence < 0.35,
+            verdict.human_confidence < 0.55,
             "expected low confidence for 5s tab switcher, got {}",
             verdict.human_confidence
         );
@@ -770,19 +775,16 @@ mod tests {
                 })
                 .collect()
         };
-        let static_v = det
-            .evaluate(&[
-                browser_seg(0, 100, 77, mk_mo(0)),
-                idle(100, 130),
-                browser_seg(130, 230, 77, mk_mo(130)),
-            ])
-            .expect("verdict must exist");
-        assert!(
-            !static_v
-                .flags
+        let static_v = det.evaluate(&[
+            browser_seg(0, 100, 77, mk_mo(0)),
+            idle(100, 130),
+            browser_seg(130, 230, 77, mk_mo(130)),
+        ]);
+        assert!(static_v.is_none_or(|v| {
+            !v.flags
                 .iter()
                 .any(|f| f.code == "static_browser_tab_synthetic_motion")
-        );
+        }));
 
         // 2. Periodic tab switching: 4 switches before Idle + 4 switches after Idle.
         let mut switch_timeline = Vec::new();
@@ -798,12 +800,36 @@ mod tests {
                 vec![],
             ));
         }
-        let switch_v = det.evaluate(&switch_timeline).expect("verdict must exist");
+        let switch_v = det.evaluate(&switch_timeline);
         assert!(
-            !switch_v
-                .flags
-                .iter()
-                .any(|f| f.code == "periodic_tab_switching")
+            switch_v
+                .is_none_or(|v| { !v.flags.iter().any(|f| f.code == "periodic_tab_switching") })
+        );
+    }
+
+    #[test]
+    fn returns_none_for_multiple_short_runs_split_by_idle() {
+        // 3 переключения + Idle + 3 переключения (репро splittabs): не должно возвращать 100%.
+        let idle = |s: i64, e: i64| ActivitySegment {
+            start: ts(s),
+            end: ts(e),
+            is_idle: true,
+            context: None,
+            category: ActivityCategory::Uncategorized,
+            buckets: Vec::new(),
+        };
+        let mut timeline = Vec::new();
+        for i in 0..4 {
+            timeline.push(browser_seg(i * 5, (i + 1) * 5, i % 2, vec![]));
+        }
+        timeline.push(idle(20, 50));
+        for i in 0..4 {
+            timeline.push(browser_seg(50 + i * 5, 50 + (i + 1) * 5, i % 2, vec![]));
+        }
+        assert!(
+            BrowserBehaviorDetector::default()
+                .evaluate(&timeline)
+                .is_none()
         );
     }
 }

@@ -38,7 +38,7 @@ impl Default for BucketCadenceDetector {
         Self {
             min_jiggler_pulses: 5,
             max_jiggler_cv: 0.18,
-            max_micro_jiggler_cv: 0.30,
+            max_micro_jiggler_cv: 0.18,
             min_uniform_run_buckets: 12,
             max_uniform_cv: 0.35,
             min_sustained_mouse_only_buckets: 15,
@@ -159,6 +159,7 @@ impl BucketCadenceDetector {
             .collect();
 
         let win_size = self.min_jiggler_pulses.max(3);
+        let fast_win_size = self.min_jiggler_pulses.max(7);
         if mouse_only.len() < win_size {
             return Vec::new();
         }
@@ -179,68 +180,92 @@ impl BucketCadenceDetector {
             cv: f64,
         }
 
-        let mut hits: Vec<JigglerHit> = Vec::new();
+        let collect_hits = |local_win: usize, fast_mode: bool, hits: &mut Vec<JigglerHit>| {
+            if mouse_only.len() < local_win {
+                return;
+            }
+            for window in mouse_only.windows(local_win) {
+                let mut intervals_sec = Vec::with_capacity(local_win - 1);
+                let mut valid_step = true;
+                for pair in window.windows(2) {
+                    let dt = (pair[1].occurred_at - pair[0].occurred_at).as_seconds_f64();
+                    if (20.0..=600.0).contains(&dt) {
+                        intervals_sec.push(dt);
+                    } else {
+                        valid_step = false;
+                        break;
+                    }
+                }
+                if !valid_step || intervals_sec.len() + 1 < local_win {
+                    continue;
+                }
 
-        for window in mouse_only.windows(win_size) {
-            let mut intervals_sec = Vec::with_capacity(win_size - 1);
-            let mut valid_step = true;
-            for pair in window.windows(2) {
-                let dt = (pair[1].occurred_at - pair[0].occurred_at).as_seconds_f64();
-                if (20.0..=600.0).contains(&dt) {
-                    intervals_sec.push(dt);
+                let (mean, std_dev) = super::mean_and_std(&intervals_sec);
+                if mean <= 0.0 {
+                    continue;
+                }
+                // На коротких периодах (< 35с) 10-секундная дискретизация создаёт случайные
+                // 5-импульсные совпадения, поэтому требуем локально >= 7 импульсов и более строгий CV.
+                if fast_mode && mean >= 35.0 {
+                    continue;
+                }
+                if !fast_mode && mean < 35.0 {
+                    continue;
+                }
+
+                let first_bucket = window.first().unwrap();
+                let first = first_bucket.occurred_at;
+                let last_bucket = window.last().unwrap();
+                let last_at = last_bucket.occurred_at;
+                let start = first_bucket.start();
+                let end = last_bucket.end();
+
+                // Если внутри интервала между пульсами были реальные нажатия клавиш или клики,
+                // это естественные паузы между набором текста, а не изолированный джиггер.
+                let idx = real_input_times.partition_point(|&t| t < first);
+                let has_real_input_inside =
+                    real_input_times.get(idx).is_some_and(|&t| t <= last_at);
+                if has_real_input_inside {
+                    continue;
+                }
+
+                let mean_moves = window
+                    .iter()
+                    .map(|b| b.mouse_move_count as f64)
+                    .sum::<f64>()
+                    / (window.len() as f64);
+                let base_cv_threshold = if mean_moves <= 10.0 {
+                    self.max_micro_jiggler_cv
                 } else {
-                    valid_step = false;
-                    break;
+                    self.max_jiggler_cv
+                };
+                let cv_threshold = if fast_mode {
+                    base_cv_threshold.min(0.12)
+                } else {
+                    base_cv_threshold
+                };
+
+                let cv = std_dev / mean;
+                if cv <= cv_threshold {
+                    let strength = linear_ramp_down(cv, cv_threshold, 0.0).max(0.35);
+                    hits.push(JigglerHit {
+                        start,
+                        end,
+                        pulse_times: window.iter().map(|b| b.occurred_at).collect(),
+                        strength,
+                        mean,
+                        cv,
+                    });
                 }
             }
-            if !valid_step || intervals_sec.len() + 1 < win_size {
-                continue;
-            }
+        };
 
-            let (mean, std_dev) = super::mean_and_std(&intervals_sec);
-            if mean <= 0.0 {
-                continue;
-            }
+        let mut hits: Vec<JigglerHit> = Vec::new();
+        collect_hits(win_size, false, &mut hits);
+        collect_hits(fast_win_size, true, &mut hits);
+        hits.sort_by_key(|h| (h.start, h.end));
 
-            let first_bucket = window.first().unwrap();
-            let first = first_bucket.occurred_at;
-            let last_bucket = window.last().unwrap();
-            let last_at = last_bucket.occurred_at;
-            let start = first_bucket.start();
-            let end = last_bucket.end();
-
-            // Если внутри интервала между пульсами были реальные нажатия клавиш или клики,
-            // это естественные паузы между набором текста, а не изолированный джиггер.
-            let idx = real_input_times.partition_point(|&t| t < first);
-            let has_real_input_inside = real_input_times.get(idx).is_some_and(|&t| t <= last_at);
-            if has_real_input_inside {
-                continue;
-            }
-
-            let mean_moves = window
-                .iter()
-                .map(|b| b.mouse_move_count as f64)
-                .sum::<f64>()
-                / (window.len() as f64);
-            let cv_threshold = if mean_moves <= 10.0 {
-                self.max_micro_jiggler_cv
-            } else {
-                self.max_jiggler_cv
-            };
-
-            let cv = std_dev / mean;
-            if cv <= cv_threshold {
-                let strength = linear_ramp_down(cv, cv_threshold, 0.0).max(0.35);
-                hits.push(JigglerHit {
-                    start,
-                    end,
-                    pulse_times: window.iter().map(|b| b.occurred_at).collect(),
-                    strength,
-                    mean,
-                    cv,
-                });
-            }
-        }
+        let n_trials = mouse_only.len().saturating_sub(win_size) + 1;
 
         // Группируем перекрывающиеся окна и считаем уникальные пульсы внутри каждого эпизода.
         let mut out = Vec::new();
@@ -257,9 +282,18 @@ impl BucketCadenceDetector {
                 unique_pulses.extend(hits[j].pulse_times.iter().copied());
                 j += 1;
             }
-            let duration_factor = 0.65 + 0.35 * linear_ramp(unique_pulses.len() as f64, 5.0, 10.0);
+            let pulse_count = unique_pulses.len() as f64;
+            let duration_factor = 0.45 + 0.55 * linear_ramp(pulse_count, 5.0, 12.0);
+            // Поправка на вероятность случайного короткого совпадения в длинных сессиях:
+            // для устойчивых серий (>= 9 уникальных пульсов) штраф равен 1.0 (без потери чувствительности).
+            let short_run_weight = 1.0 - linear_ramp(pulse_count, 5.0, 9.0);
+            let trial_penalty =
+                1.0 / (1.0 + 0.22 * (n_trials as f64).ln().max(0.0) * short_run_weight);
             for hit in &hits[i..j] {
-                let evidence = self.config.cap_periodic_jiggler * hit.strength * duration_factor;
+                let evidence = self.config.cap_periodic_jiggler
+                    * hit.strength
+                    * duration_factor
+                    * trial_penalty;
                 if let Some(iv) = self.build_evidence(
                     hit.start,
                     hit.end,
@@ -408,8 +442,9 @@ impl BucketCadenceDetector {
         let end = run.last().unwrap().end();
         let total_span_sec = (end - start).as_seconds_f64().max(10.0);
         let density = (run.len() as f64 * 10.0) / total_span_sec;
-        let mean_moves =
-            run.iter().map(|b| b.mouse_move_count as f64).sum::<f64>() / (run.len() as f64);
+        let counts: Vec<f64> = run.iter().map(|b| b.mouse_move_count as f64).collect();
+        let (mean_moves, std_moves) = super::mean_and_std(&counts);
+        let move_cv = std_moves / mean_moves.max(1.0);
 
         // Защита от ложноположительных срабатываний на редких движениях при чтении PDF/документации.
         if density < 0.45 || mean_moves < 15.0 {
@@ -418,7 +453,10 @@ impl BucketCadenceDetector {
 
         let density_strength = linear_ramp(density, 0.45, 0.90);
         let move_strength = linear_ramp(mean_moves, 15.0, 45.0);
-        let strength = (0.55 + 0.45 * 0.5 * (density_strength + move_strength)).clamp(0.0, 1.0);
+        let regularity_strength = linear_ramp_down(move_cv, 0.70, 0.25);
+        let strength = (0.35
+            + 0.65 * (0.40 * density_strength + 0.25 * move_strength + 0.35 * regularity_strength))
+            .clamp(0.0, 1.0);
         let duration_factor = 0.60 + 0.40 * linear_ramp(run.len() as f64, 15.0, 30.0);
         let evidence = self.config.cap_sustained_mouse_only * strength * duration_factor;
 
@@ -512,7 +550,7 @@ impl BucketCadenceDetector {
                 })
                 .collect();
 
-            let autocorr_slice = |lo: usize, hi: usize, lag: usize| -> Option<f64> {
+            let autocorr_slice = |lo: usize, hi: usize, lag: usize| -> Option<(f64, usize)> {
                 let len = hi.saturating_sub(lo);
                 if lag == 0 || lag >= len {
                     return None;
@@ -570,7 +608,7 @@ impl BucketCadenceDetector {
                 if active_channels == 0 || !has_strong_channel {
                     return None;
                 }
-                Some(corr_sum / (active_channels as f64))
+                Some((corr_sum / (active_channels as f64), active_channels))
             };
 
             let eval_subrange =
@@ -588,20 +626,27 @@ impl BucketCadenceDetector {
                         if lag < 3 || lag > max_lag {
                             return None;
                         }
-                        let corr = autocorr_slice(lo, hi, lag)?;
+                        let (corr, active_channels) = autocorr_slice(lo, hi, lag)?;
                         if corr < 0.85 {
                             return None;
                         }
                         let overlap = len - lag;
-                        if overlap < 18 && !(overlap >= 12 && corr >= 0.90) {
+                        // Для одноканальной активности (только мышь без кликов/клавиш) не разрешаем
+                        // укороченное перекрытие 12..17 слотов.
+                        let min_overlap_ok = if active_channels == 1 {
+                            overlap >= 18
+                        } else {
+                            overlap >= 18 || (overlap >= 12 && corr >= 0.90)
+                        };
+                        if !min_overlap_ok {
                             return None;
                         }
-                        let prev_corr = autocorr_slice(lo, hi, lag - 1).unwrap_or(0.0);
+                        let prev_corr = autocorr_slice(lo, hi, lag - 1).map_or(0.0, |(c, _)| c);
                         if corr - prev_corr < 0.15 {
                             return None;
                         }
                         if lag < max_lag {
-                            let next_corr = autocorr_slice(lo, hi, lag + 1).unwrap_or(0.0);
+                            let next_corr = autocorr_slice(lo, hi, lag + 1).map_or(0.0, |(c, _)| c);
                             if corr - next_corr < 0.15 {
                                 return None;
                             }
@@ -822,7 +867,11 @@ mod tests {
             .evaluate(&[make_segment(buckets)])
             .expect("verdict must be produced");
 
-        assert!(verdict.human_confidence < 0.4);
+        assert!(
+            verdict.human_confidence < 0.50,
+            "expected drop for uniform synthetic motion, got {}",
+            verdict.human_confidence
+        );
         assert!(
             verdict
                 .flags
@@ -899,7 +948,7 @@ mod tests {
             .expect("verdict must be produced");
 
         assert!(
-            verdict.human_confidence < 0.60,
+            verdict.human_confidence < 0.85,
             "expected continuous drop for jittered jiggler, got {}",
             verdict.human_confidence
         );
@@ -1062,13 +1111,14 @@ mod tests {
         let mut buckets = Vec::new();
         let mut t = 1000;
         let moves = [
-            22, 48, 35, 80, 19, 64, 52, 27, 73, 41, 33, 88, 16, 59, 44, 71, 29, 63,
+            22, 48, 35, 80, 19, 64, 52, 27, 73, 41, 33, 88, 16, 59, 44, 71, 29, 63, 38, 67, 45, 76,
+            24, 58, 49, 69, 31, 61, 42, 55,
         ];
         for (i, &mv) in moves.iter().enumerate() {
             // Insert 35-45s Wait gaps mid-run
-            if i == 5 {
+            if i == 5 || i == 18 {
                 t += 40;
-            } else if i == 11 {
+            } else if i == 11 || i == 24 {
                 t += 45;
             } else if i > 0 {
                 t += 10;
@@ -1087,9 +1137,10 @@ mod tests {
             .evaluate(&[make_segment(buckets)])
             .expect("verdict must be produced");
 
+        // Изолированный mouse-only ограничен слабым уровнем свидетельства (cap = 0.30 -> H >= 0.70).
         assert!(
-            verdict.human_confidence < 0.50,
-            "expected low confidence for sustained smooth wander, got {}",
+            verdict.human_confidence >= 0.70 && verdict.human_confidence < 0.85,
+            "expected weak-tier drop in [0.70, 0.85), got {}",
             verdict.human_confidence
         );
         let flag = verdict
@@ -1612,5 +1663,33 @@ mod tests {
             .find(|f| f.code == "cyclic_replay_pattern")
             .unwrap();
         assert_eq!((c_flag.start, c_flag.end), (ts(1000), ts(1240)));
+    }
+
+    #[test]
+    fn caps_isolated_irregular_mouse_only_reading_as_weak_evidence() {
+        // 3 минуты непрерывного, но нерегулярного движения мыши без кликов и клавиш.
+        let moves = [
+            12_u64, 95, 22, 110, 8, 74, 15, 102, 19, 88, 7, 65, 28, 118, 14, 91, 25, 79,
+        ];
+        let buckets: Vec<InputBucket> = moves
+            .iter()
+            .enumerate()
+            .map(|(i, &mv)| InputBucket {
+                occurred_at: ts(1010 + i as i64 * 10),
+                duration: Duration::from_secs(10),
+                keypress_count: 0,
+                mouse_click_count: 0,
+                mouse_move_count: mv,
+                kinematics: None,
+            })
+            .collect();
+        let verdict = BucketCadenceDetector::default()
+            .evaluate(&[make_segment(buckets)])
+            .expect("verdict must be produced");
+        assert!(
+            verdict.human_confidence >= 0.70,
+            "expected isolated mouse-only reading to stay >= 0.70, got {}",
+            verdict.human_confidence
+        );
     }
 }

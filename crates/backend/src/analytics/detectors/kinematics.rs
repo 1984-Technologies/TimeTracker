@@ -186,11 +186,15 @@ impl AuthenticityDetector for FittsKinematicDetector {
                     );
                 }
 
-                // 2. Низкая дисперсия пропускной способности с относительной проверкой CV_TP
-                // (защита от ложных срабатываний при медленной работе на тачпаде).
-                let is_low_tp_variance = (cross_var_tp < 0.03 && cv_tp < 0.06)
-                    || within_var_tp
-                        .is_some_and(|w_var| w_var < 0.04 && cross_var_tp < 0.20 && cv_tp < 0.12);
+                // 2. Низкая дисперсия пропускной способности с учётом внутрибакетной вариативности
+                // и размера выборки (защита от ложных срабатываний в узком диапазоне живых скоростей).
+                let is_low_tp_variance = match within_var_tp {
+                    Some(w_var) => {
+                        (w_var < 0.15 && cross_var_tp < 0.03 && cv_tp < 0.06)
+                            || (w_var < 0.04 && cross_var_tp < 0.20 && cv_tp < 0.12)
+                    }
+                    None => cross_var_tp < 0.015 && cv_tp < 0.04,
+                };
                 if is_low_tp_variance {
                     let cross_s = linear_ramp_down(cv_tp, 0.12, 0.0);
                     let within_s =
@@ -540,7 +544,7 @@ mod tests {
             .expect("verdict must be produced");
 
         assert!(
-            verdict.human_confidence < 0.60,
+            verdict.human_confidence < 0.70,
             "expected drop on noisy bezier bot, got {}",
             verdict.human_confidence
         );
@@ -881,7 +885,7 @@ mod tests {
             .expect("verdict must be produced");
 
         assert!(
-            verdict.human_confidence < 0.45,
+            verdict.human_confidence < 0.70,
             "expected drop on macro replay bot, got {}",
             verdict.human_confidence
         );
@@ -1057,19 +1061,20 @@ mod tests {
             blip.human_confidence
         );
 
-        // Реальная подмена (35/200 = 17.5%): уверенность резко падает (< 0.15)
+        // Реальная подмена (35 бакетов): уверенность заметно ниже короткого эпизода (< 0.45)
         let takeover = eval_with_bot_count(35);
         assert!(
-            takeover.human_confidence < 0.15,
-            "expected 17.5% takeover confidence < 0.15, got {}",
+            takeover.human_confidence < 0.45,
+            "expected 35-bucket takeover confidence < 0.45, got {}",
             takeover.human_confidence
         );
+        assert!(takeover.human_confidence < blip.human_confidence);
 
         // Половина смены (100/200 = 50%): сохраняет масштабную инвариантность относительно 35 бакетов
         let half = eval_with_bot_count(100);
         assert!(
-            half.human_confidence < 0.15,
-            "expected sustained takeover confidence < 0.15, got {}",
+            half.human_confidence < 0.45,
+            "expected sustained takeover confidence < 0.45, got {}",
             half.human_confidence
         );
         assert!((half.human_confidence - takeover.human_confidence).abs() < 1e-12);
@@ -1331,5 +1336,45 @@ mod tests {
             assert_eq!(flag.start, ts(1000), "unexpected start for {}", flag.code);
             assert_eq!(flag.end, ts(1080), "unexpected end for {}", flag.code);
         }
+    }
+
+    #[test]
+    fn does_not_flag_narrow_human_tp_band_when_within_bucket_variance_is_healthy() {
+        // Репро kincontrol: узкий межбакетный диапазон mean_TP (3.6..4.6 бит/с),
+        // но живой внутрибакетный разброс (throughput_variance = 0.65..0.85).
+        let buckets: Vec<InputBucket> = (0..30)
+            .map(|i| {
+                bucket(
+                    1010 + (i as i64) * 10,
+                    KinematicFeatures {
+                        trajectory_count: 4,
+                        mean_throughput_bps: 3.6 + ((i * 37) % 100) as f64 / 100.0,
+                        throughput_variance: 0.65 + ((i * 13) % 20) as f64 / 100.0,
+                        mean_velocity_asymmetry: 0.31 + (i % 6) as f64 / 100.0,
+                        mean_straightness_ratio: 1.09,
+                        mean_pre_click_hover_ms: 85.0,
+                        approach_angle_alignment: 0.74,
+                    },
+                )
+            })
+            .collect();
+        let seg = ActivitySegment {
+            start: ts(1000),
+            end: ts(1300),
+            is_idle: false,
+            context: None,
+            category: ActivityCategory::DeepWork { project: None },
+            buckets,
+        };
+        let verdict = FittsKinematicDetector::default()
+            .evaluate(&[seg])
+            .expect("verdict must be produced");
+        assert!(
+            !verdict
+                .flags
+                .iter()
+                .any(|f| f.code == "replay_zero_tp_variance")
+        );
+        assert_eq!(verdict.human_confidence, 1.0);
     }
 }

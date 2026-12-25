@@ -1640,8 +1640,8 @@ mod tests {
         assert_eq!(human_report.overall_human_confidence, Some(1.0));
         let bot_conf = bot_report.overall_human_confidence.expect("bot confidence");
         assert!(
-            bot_conf < 0.5,
-            "expected bot confidence < 0.5, got {bot_conf}"
+            bot_conf < 0.65,
+            "expected bot confidence < 0.65, got {bot_conf}"
         );
         assert_eq!(report.overall_human_confidence, Some(bot_conf));
         assert!(!report.verdicts.is_empty());

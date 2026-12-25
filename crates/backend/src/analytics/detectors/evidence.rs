@@ -100,24 +100,32 @@ pub struct ConfidenceConfig {
 impl Default for ConfidenceConfig {
     fn default() -> Self {
         Self {
-            // Предварительные значения до калибровки на размеченном датасете.
+            // Предварительные некалиброванные гипотезы до полевой калибровки на реальном датасете.
+            // Уровни вклада одиночных свидетельств:
+            //   слабое: <= 0.30 (чистая мышь без независимых подтверждений)
+            //   среднее: 0.50–0.60 (изолированные кинематические признаки)
+            //   сильное: <= 0.85 (устойчивая периодичность / равномерность / блуждание)
+            //   очень сильное: <= 0.97 (повторение сложной последовательности / идеальная прямая / телепорт)
             strategy: AggregationStrategy::WeightedNoisyOr {
                 secondary_weight: 0.4,
             },
             noise_floor: 0.18,
-            cap_periodic_jiggler: 0.96,
-            cap_uniform_motion: 0.92,
-            cap_sustained_mouse_only: 0.96,
+            // Strong (<= 0.85) / Very strong (<= 0.97) / Weak (<= 0.30)
+            cap_periodic_jiggler: 0.85,
+            cap_uniform_motion: 0.85,
+            cap_sustained_mouse_only: 0.30,
             cap_cyclic_replay: 0.97,
-            cap_symmetric_velocity: 0.78,
-            cap_low_tp_variance: 0.88,
-            cap_straight_trajectories: 0.98,
-            cap_robotic_hover: 0.82,
-            cap_unaligned_clicks: 0.76,
-            cap_superhuman_tp: 0.98,
-            cap_parametric_wandering: 0.92,
-            cap_periodic_tab_switching: 0.97,
-            cap_static_tab_motion: 0.94,
+            // Medium (0.50–0.60) / Very strong (<= 0.97) / Strong (<= 0.85)
+            cap_symmetric_velocity: 0.50,
+            cap_low_tp_variance: 0.50,
+            cap_straight_trajectories: 0.97,
+            cap_robotic_hover: 0.60,
+            cap_unaligned_clicks: 0.55,
+            cap_superhuman_tp: 0.97,
+            cap_parametric_wandering: 0.85,
+            // Strong (<= 0.85) / Weak (<= 0.30)
+            cap_periodic_tab_switching: 0.85,
+            cap_static_tab_motion: 0.30,
         }
     }
 }
