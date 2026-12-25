@@ -630,30 +630,56 @@ fn normal_cdf(z: f64) -> f64 {
 }
 
 /// Строит временной ряд вероятности P(human | t) по окнам (60с / 300с / 900с)
-/// напрямую из sweep-line [`evidence::evaluate_elementary_evidence`].
-///
-/// Гарантирует согласованность с итоговой оценкой (`min_W H_chart(W) == overall_confidence`),
-/// включая случаи браузерной телеметрии без `InputBucket`.
+/// со стандартным [`ConfidenceConfig`].
 pub fn compute_confidence_timeline(
     segments: &[ActivitySegment],
     verdicts: &[DetectorVerdict],
     range_start: OffsetDateTime,
     range_end: OffsetDateTime,
 ) -> Vec<ConfidenceTimelinePoint> {
-    if range_start >= range_end {
+    compute_confidence_timeline_with_config(
+        segments,
+        verdicts,
+        range_start,
+        range_end,
+        &ConfidenceConfig::default(),
+    )
+}
+
+/// Строит временной ряд вероятности P(human | t) по окнам (60с / 300с / 900с)
+/// напрямую из sweep-line [`evidence::evaluate_elementary_evidence`] с единым `config`.
+///
+/// При пустых `verdicts` (недостаток наблюдений) возвращает пустой ряд, чтобы график
+/// не отображал ложные 100%, когда итоговый Confidence равен `None`.
+/// Гарантирует согласованность с итоговой оценкой (`min_W H_chart(W) == overall_confidence`),
+/// включая случаи браузерной телеметрии без `InputBucket`.
+pub fn compute_confidence_timeline_with_config(
+    segments: &[ActivitySegment],
+    verdicts: &[DetectorVerdict],
+    range_start: OffsetDateTime,
+    range_end: OffsetDateTime,
+    config: &ConfidenceConfig,
+) -> Vec<ConfidenceTimelinePoint> {
+    if range_start >= range_end || verdicts.is_empty() {
         return Vec::new();
     }
 
-    let mut bucket_times: Vec<OffsetDateTime> = segments
+    let mut bucket_spans: Vec<(OffsetDateTime, OffsetDateTime)> = segments
         .iter()
         .filter(|seg| !seg.is_idle)
-        .flat_map(|seg| seg.buckets.iter().map(|b| b.occurred_at))
+        .flat_map(|seg| seg.buckets.iter())
+        .filter_map(|b| {
+            let b_start = b.start();
+            let b_end = b.end();
+            (b_end > range_start && b_start < range_end)
+                .then_some((b_start.max(range_start), b_end.min(range_end)))
+        })
         .collect();
-    bucket_times.sort_unstable();
+    bucket_spans.sort_unstable();
 
     let intervals = evidence::collect_verdict_evidence(verdicts);
     let elementary: Vec<evidence::ElementaryEvidence> =
-        evidence::evaluate_elementary_evidence(&intervals, &ConfidenceConfig::default())
+        evidence::evaluate_elementary_evidence(&intervals, config)
             .into_iter()
             .filter_map(|mut e| {
                 if e.end <= range_start || e.start >= range_end {
@@ -669,19 +695,22 @@ pub fn compute_confidence_timeline(
             })
             .collect();
 
-    if bucket_times.is_empty() && elementary.is_empty() {
+    if bucket_spans.is_empty() && elementary.is_empty() {
         return Vec::new();
     }
 
-    let first_ts = match (bucket_times.first(), elementary.first()) {
-        (Some(&b), Some(e)) => b.min(e.start),
-        (Some(&b), None) => b,
+    let first_bucket_ts = bucket_spans.first().map(|&(s, _)| s);
+    let last_bucket_ts = bucket_spans.iter().map(|&(_, e)| e).max();
+
+    let first_ts = match (first_bucket_ts, elementary.first()) {
+        (Some(b), Some(e)) => b.min(e.start),
+        (Some(b), None) => b,
         (None, Some(e)) => e.start,
         (None, None) => return Vec::new(),
     };
-    let last_ts = match (bucket_times.last(), elementary.last()) {
-        (Some(&b), Some(e)) => b.max(e.end),
-        (Some(&b), None) => b,
+    let last_ts = match (last_bucket_ts, elementary.last()) {
+        (Some(b), Some(e)) => b.max(e.end),
+        (Some(b), None) => b,
         (None, Some(e)) => e.end,
         (None, None) => return Vec::new(),
     };
@@ -703,16 +732,13 @@ pub fn compute_confidence_timeline(
 
     let mut timeline = Vec::new();
     let mut win_start = aligned_start;
-    let mut idx = bucket_times.partition_point(|&t| t < aligned_start);
+    let mut idx = bucket_spans.partition_point(|&(s, _)| s < aligned_start);
 
     while win_start < range_end && win_start <= last_ts {
         let win_end = (win_start + step).min(range_end);
-        let is_last = win_end == range_end;
 
         let start_idx = idx;
-        while idx < bucket_times.len()
-            && (bucket_times[idx] < win_end || (is_last && bucket_times[idx] <= win_end))
-        {
+        while idx < bucket_spans.len() && bucket_spans[idx].0 < win_end {
             idx += 1;
         }
         let bucket_count = idx - start_idx;
@@ -754,15 +780,34 @@ pub fn compute_confidence_timeline(
 /// Строит апостериорное Beta(alpha, beta)-распределение уверенности, что активность принадлежит человеку.
 ///
 /// Тонкая обёртка для совместимости; при наличии вердиктов используйте
-/// [`compute_human_confidence_distribution_with_verdicts`].
+/// [`compute_human_confidence_distribution_with_config`].
 pub fn compute_human_confidence_distribution(
     segments: &[ActivitySegment],
     overall_confidence: Option<f64>,
 ) -> Option<HumanConfidenceDistribution> {
-    compute_human_confidence_distribution_with_verdicts(segments, &[], overall_confidence)
+    compute_human_confidence_distribution_with_config(
+        segments,
+        &[],
+        overall_confidence,
+        &ConfidenceConfig::default(),
+    )
 }
 
-/// Строит апостериорное Beta(alpha, beta)-распределение уверенности.
+/// Строит апостериорное Beta(alpha, beta)-распределение уверенности со стандартным [`ConfidenceConfig`].
+pub fn compute_human_confidence_distribution_with_verdicts(
+    segments: &[ActivitySegment],
+    verdicts: &[DetectorVerdict],
+    overall_confidence: Option<f64>,
+) -> Option<HumanConfidenceDistribution> {
+    compute_human_confidence_distribution_with_config(
+        segments,
+        verdicts,
+        overall_confidence,
+        &ConfidenceConfig::default(),
+    )
+}
+
+/// Строит апостериорное Beta(alpha, beta)-распределение уверенности с единым `config`.
 ///
 /// **Предварительная некалиброванная эвристика**: при наличии подозрительных эпизодов
 /// эффективный размер выборки `n_eff` определяется числом бакетов внутри наиболее
@@ -770,10 +815,11 @@ pub fn compute_human_confidence_distribution(
 /// эффективным числом бакетов; при отсутствии бакетов внутри эпизода используется оценка
 /// `ceil(duration_sec / 10)`). Это предотвращает искусственное сужение интервала
 /// при добавлении часов обычной работы вокруг единственного подозрительного эпизода.
-pub fn compute_human_confidence_distribution_with_verdicts(
+pub fn compute_human_confidence_distribution_with_config(
     segments: &[ActivitySegment],
     verdicts: &[DetectorVerdict],
     overall_confidence: Option<f64>,
+    config: &ConfidenceConfig,
 ) -> Option<HumanConfidenceDistribution> {
     let conf = overall_confidence?.clamp(0.0, 1.0);
     let active_buckets: Vec<&InputBucket> = segments
@@ -783,8 +829,7 @@ pub fn compute_human_confidence_distribution_with_verdicts(
         .collect();
 
     let intervals = evidence::collect_verdict_evidence(verdicts);
-    let elementary =
-        evidence::evaluate_elementary_evidence(&intervals, &ConfidenceConfig::default());
+    let elementary = evidence::evaluate_elementary_evidence(&intervals, config);
 
     let sample_buckets: usize = if elementary.is_empty() {
         if active_buckets.is_empty() {
@@ -792,13 +837,13 @@ pub fn compute_human_confidence_distribution_with_verdicts(
         }
         active_buckets.len()
     } else {
-        let peaks = evidence::peak_episode_bounds(&intervals, &elementary);
+        let peaks = evidence::peak_episode_bounds(&intervals, &elementary, config);
         peaks
             .into_iter()
             .map(|(p_start, p_end)| {
                 let count = active_buckets
                     .iter()
-                    .filter(|b| b.occurred_at >= p_start && b.occurred_at < p_end)
+                    .filter(|b| b.start() < p_end && b.end() > p_start)
                     .count();
                 if count > 0 {
                     count
@@ -1312,7 +1357,14 @@ mod tests {
             buckets,
         )];
 
-        let timeline = compute_confidence_timeline(&segments, &[], range_start, range_end);
+        let clean_verdict = vec![DetectorVerdict {
+            detector: "bucket_cadence_detector".to_owned(),
+            human_confidence: 1.0,
+            flags: Vec::new(),
+            evidence_intervals: Vec::new(),
+        }];
+        let timeline =
+            compute_confidence_timeline(&segments, &clean_verdict, range_start, range_end);
         assert_eq!(timeline.len(), 10);
         assert!(
             timeline
@@ -1504,9 +1556,15 @@ mod tests {
             buckets: vec![mk_bucket(end)], // exact inclusive end timestamp
         };
 
+        let clean_verdict = vec![DetectorVerdict {
+            detector: "bucket_cadence_detector".to_owned(),
+            human_confidence: 1.0,
+            flags: Vec::new(),
+            evidence_intervals: Vec::new(),
+        }];
         let timeline = compute_confidence_timeline(
             &[seg1.clone(), seg_mid.clone(), seg2.clone()],
-            &[],
+            &clean_verdict,
             day1,
             end,
         );
@@ -1535,7 +1593,7 @@ mod tests {
         let mk_buckets = |start_sec: i64, count: i64| -> Vec<InputBucket> {
             (0..count)
                 .map(|i| InputBucket {
-                    occurred_at: ts(start_sec + i * 10),
+                    occurred_at: ts(start_sec + (i + 1) * 10),
                     duration: Duration::from_secs(10),
                     keypress_count: 15,
                     mouse_click_count: 1,
@@ -1649,5 +1707,78 @@ mod tests {
         assert_eq!(tl.len(), 1);
         assert_eq!(tl[0].bucket_count, 0);
         assert!((tl[0].human_probability - 0.28).abs() < 1e-12);
+    }
+
+    #[test]
+    fn returns_empty_confidence_timeline_when_verdicts_are_empty() {
+        let segs = vec![seg(
+            0,
+            30,
+            ActivityCategory::DeepWork { project: None },
+            vec![InputBucket {
+                occurred_at: ts(10),
+                duration: Duration::from_secs(10),
+                keypress_count: 5,
+                mouse_click_count: 1,
+                mouse_move_count: 10,
+                kinematics: None,
+            }],
+        )];
+        let tl = compute_confidence_timeline(&segs, &[], ts(0), ts(30));
+        assert!(tl.is_empty());
+    }
+
+    #[test]
+    fn beta_peak_episode_does_not_expand_into_weak_background() {
+        let mk_iv = |s: i64, e: i64, code: &str, ev: f64| EvidenceInterval {
+            start: ts(s),
+            end: ts(e),
+            family: SignalFamily::from_flag_code(code),
+            evidence: ev,
+            flag: AnomalyFlag {
+                start: ts(s),
+                end: ts(e),
+                code: code.to_owned(),
+                description: code.to_owned(),
+            },
+        };
+        let weak_bg = mk_iv(0, 7_200, "symmetric_velocity_profile", 0.25);
+        let sub_floor = mk_iv(0, 7_200, "robotic_pre_click_hover", 0.10);
+        let peak = mk_iv(3_600, 3_720, "periodic_tab_switching", 0.92);
+        let verdict = DetectorVerdict {
+            detector: "mixed".to_owned(),
+            human_confidence: 0.08,
+            flags: vec![
+                weak_bg.flag.clone(),
+                sub_floor.flag.clone(),
+                peak.flag.clone(),
+            ],
+            evidence_intervals: vec![weak_bg, sub_floor, peak],
+        };
+        let buckets: Vec<InputBucket> = (0..720)
+            .map(|i| InputBucket {
+                occurred_at: ts((i + 1) * 10),
+                duration: Duration::from_secs(10),
+                keypress_count: 10,
+                mouse_click_count: 1,
+                mouse_move_count: 15,
+                kinematics: None,
+            })
+            .collect();
+        let segs = vec![seg(
+            0,
+            7_200,
+            ActivityCategory::DeepWork { project: None },
+            buckets,
+        )];
+
+        let dist = compute_human_confidence_distribution_with_config(
+            &segs,
+            &[verdict],
+            Some(0.08),
+            &ConfidenceConfig::default(),
+        )
+        .expect("beta dist");
+        assert_eq!(dist.sample_buckets, 12);
     }
 }

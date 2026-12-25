@@ -7,16 +7,33 @@ use std::sync::Arc;
 
 pub use browser::BrowserBehaviorDetector;
 pub use cadence::BucketCadenceDetector;
+pub use evidence::{AggregationStrategy, ConfidenceConfig};
 pub use kinematics::FittsKinematicDetector;
 
 use super::{model::AnomalyFlag, ports::AuthenticityDetector};
 
 /// Возвращает стандартный набор независимых детекторов достоверности.
 pub fn default_detectors() -> Vec<Arc<dyn AuthenticityDetector>> {
+    default_detectors_with_config(ConfidenceConfig::default())
+}
+
+/// Возвращает стандартный набор детекторов с единым сквозным [`ConfidenceConfig`].
+pub fn default_detectors_with_config(
+    config: ConfidenceConfig,
+) -> Vec<Arc<dyn AuthenticityDetector>> {
     vec![
-        Arc::new(BucketCadenceDetector::default()),
-        Arc::new(FittsKinematicDetector::default()),
-        Arc::new(BrowserBehaviorDetector::default()),
+        Arc::new(BucketCadenceDetector {
+            config: config.clone(),
+            ..Default::default()
+        }),
+        Arc::new(FittsKinematicDetector {
+            config: config.clone(),
+            ..Default::default()
+        }),
+        Arc::new(BrowserBehaviorDetector {
+            config,
+            ..Default::default()
+        }),
     ]
 }
 

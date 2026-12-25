@@ -395,11 +395,15 @@ pub fn overall_confidence(verdicts: &[DetectorVerdict], config: &ConfidenceConfi
     Some(evidence_conf.min(legacy_min).clamp(0.0, 1.0))
 }
 
-/// Возвращает границы `[min_start, max_end)` исходных `EvidenceInterval`, покрывающих
-/// каждую связную максимальную компоненту (в пределах `1e-9` от `max_evidence`).
+/// Возвращает границы `[min_start, max_end)` доминирующих исходных `EvidenceInterval`,
+/// порождающих каждую связную максимальную компоненту (в пределах `1e-9` от `max_evidence`).
+///
+/// Интервалы ниже `config.noise_floor` и более слабые фоновые интервалы игнорируются,
+/// чтобы короткий сильный пик не расширялся на часы фоновой активности.
 pub fn peak_episode_bounds(
     intervals: &[EvidenceInterval],
     elementary: &[ElementaryEvidence],
+    config: &ConfidenceConfig,
 ) -> Vec<(OffsetDateTime, OffsetDateTime)> {
     let max_e = elementary
         .iter()
@@ -408,6 +412,23 @@ pub fn peak_episode_bounds(
     if max_e <= 0.0 {
         return Vec::new();
     }
+
+    let noise_floor = if config.noise_floor.is_finite() {
+        config.noise_floor.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+
+    let valid: Vec<(OffsetDateTime, OffsetDateTime, f64)> = intervals
+        .iter()
+        .filter_map(|iv| {
+            if !iv.evidence.is_finite() || iv.end <= iv.start {
+                return None;
+            }
+            let e = iv.evidence.clamp(0.0, 1.0);
+            (e > 0.0 && e >= noise_floor).then_some((iv.start, iv.end, e))
+        })
+        .collect();
 
     let mut components: Vec<(OffsetDateTime, OffsetDateTime)> = Vec::new();
     for elem in elementary {
@@ -427,22 +448,24 @@ pub fn peak_episode_bounds(
 
     let mut bounds: Vec<(OffsetDateTime, OffsetDateTime)> = Vec::with_capacity(components.len());
     for (c_start, c_end) in components {
-        let mut min_start = c_start;
-        let mut max_end = c_end;
-        for iv in intervals {
-            if !iv.evidence.is_finite() || iv.end <= iv.start {
-                continue;
-            }
-            if iv.start < c_end && iv.end > c_start {
-                if iv.start < min_start {
-                    min_start = iv.start;
-                }
-                if iv.end > max_end {
-                    max_end = iv.end;
-                }
+        let overlapping: Vec<(OffsetDateTime, OffsetDateTime, f64)> = valid
+            .iter()
+            .copied()
+            .filter(|&(s, e, _)| s < c_end && e > c_start)
+            .collect();
+        let dom_e = overlapping
+            .iter()
+            .map(|&(_, _, ev)| ev)
+            .fold(0.0_f64, f64::max);
+        let mut min_start: Option<OffsetDateTime> = None;
+        let mut max_end: Option<OffsetDateTime> = None;
+        for (s, e, ev) in overlapping {
+            if (ev - dom_e).abs() <= 1e-9 {
+                min_start = Some(min_start.map_or(s, |cur| cur.min(s)));
+                max_end = Some(max_end.map_or(e, |cur| cur.max(e)));
             }
         }
-        bounds.push((min_start, max_end));
+        bounds.push((min_start.unwrap_or(c_start), max_end.unwrap_or(c_end)));
     }
 
     bounds.sort_unstable();
@@ -455,8 +478,96 @@ mod tests {
     use super::*;
     use crate::analytics::{
         model::{ActivityCategory, ActivitySegment, InputBucket},
-        probabilistic::compute_confidence_timeline,
+        probabilistic::{compute_confidence_timeline, compute_confidence_timeline_with_config},
     };
+
+    /// Детерминированный SplitMix64 ГПСЧ для генеративных property-тестов без внешних зависимостей.
+    struct SplitMix64(u64);
+
+    impl SplitMix64 {
+        fn new(seed: u64) -> Self {
+            Self(seed)
+        }
+
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn gen_range(&mut self, upper: usize) -> usize {
+            (self.next_u64() as usize) % upper
+        }
+
+        fn gen_f64(&mut self) -> f64 {
+            ((self.next_u64() >> 11) as f64) / ((1u64 << 53) as f64)
+        }
+
+        fn shuffle<T>(&mut self, slice: &mut [T]) {
+            for i in (1..slice.len()).rev() {
+                let j = self.gen_range(i + 1);
+                slice.swap(i, j);
+            }
+        }
+    }
+
+    const ALL_FLAG_CODES: &[&str] = &[
+        "periodic_mouse_jiggler",
+        "uniform_synthetic_motion",
+        "sustained_mouse_only_no_keyboard",
+        "static_browser_tab_synthetic_motion",
+        "symmetric_velocity_profile",
+        "replay_zero_tp_variance",
+        "unnaturally_straight_trajectories",
+        "superhuman_throughput",
+        "parametric_zero_click_wandering",
+        "robotic_pre_click_hover",
+        "unaligned_click_scatter",
+        "periodic_tab_switching",
+        "cyclic_replay_pattern",
+    ];
+
+    fn random_config(rng: &mut SplitMix64) -> ConfidenceConfig {
+        let strategy = match rng.gen_range(3) {
+            0 => AggregationStrategy::Max,
+            1 => AggregationStrategy::NoisyOr,
+            _ => AggregationStrategy::WeightedNoisyOr {
+                secondary_weight: rng.gen_f64(),
+            },
+        };
+        ConfidenceConfig {
+            strategy,
+            noise_floor: rng.gen_f64() * 0.45,
+            ..ConfidenceConfig::default()
+        }
+    }
+
+    fn random_intervals(
+        rng: &mut SplitMix64,
+        max_t: usize,
+        max_count: usize,
+    ) -> Vec<EvidenceInterval> {
+        let count = rng.gen_range(max_count + 1);
+        let mut out = Vec::with_capacity(count);
+        for _ in 0..count {
+            let a = rng.gen_range(max_t) as i64;
+            let b = match rng.gen_range(10) {
+                0 => a, // zero-duration edge case
+                _ => (a + 1 + rng.gen_range(max_t - a as usize) as i64).min(max_t as i64),
+            };
+            let code = ALL_FLAG_CODES[rng.gen_range(ALL_FLAG_CODES.len())];
+            let ev = rng.gen_f64();
+            out.push(iv(a, b, code, ev));
+        }
+        // Sometimes inject an exact duplicate or adjacent half-open partner.
+        if !out.is_empty() && rng.gen_range(2) == 0 {
+            let dup = out[rng.gen_range(out.len())].clone();
+            out.push(dup);
+        }
+        out
+    }
 
     fn ts(sec: i64) -> OffsetDateTime {
         OffsetDateTime::from_unix_timestamp(sec).unwrap()
@@ -803,5 +914,319 @@ mod tests {
         let conf_b = overall_confidence(&[dev_b], &cfg()).unwrap();
         let multi_device = conf_a.min(conf_b);
         assert!((multi_device - 0.45).abs() < 1e-12);
+    }
+
+    #[test]
+    fn peak_episode_bounds_ignores_sub_noise_floor_and_weak_background() {
+        let config = cfg();
+        let intervals = vec![
+            // 4-hour sub-noise-floor interval (0.10 < 0.18).
+            iv(0, 14_400, "symmetric_velocity_profile", 0.10),
+            // 2-hour weak background interval (0.25).
+            iv(1_000, 8_200, "robotic_pre_click_hover", 0.25),
+            // 2-minute strong peak (0.95) nested inside both.
+            iv(3_600, 3_720, "periodic_tab_switching", 0.95),
+        ];
+        let elementary = evaluate_elementary_evidence(&intervals, &config);
+        let bounds = peak_episode_bounds(&intervals, &elementary, &config);
+        assert_eq!(bounds, vec![(ts(3_600), ts(3_720))]);
+    }
+
+    #[test]
+    fn prop_sweep_line_matches_pointwise_reference_oracle() {
+        let mut rng = SplitMix64::new(0xC0FF_EE42_1337_0001);
+        const HORIZON: usize = 100;
+
+        for case in 0..240 {
+            let config = random_config(&mut rng);
+            let mut intervals = random_intervals(&mut rng, HORIZON, 16);
+            // Periodically inject non-finite / out-of-range values to stress sanitization.
+            if case % 5 == 0 {
+                intervals.push(iv(5, 15, "periodic_mouse_jiggler", f64::NAN));
+                intervals.push(iv(10, 20, "periodic_tab_switching", -0.3));
+                intervals.push(iv(20, 20, "cyclic_replay_pattern", 0.9));
+            }
+            let elementary = evaluate_elementary_evidence(&intervals, &config);
+
+            // Verify elementary intervals are sorted, non-empty, and strictly disjoint.
+            for elem in &elementary {
+                assert!(elem.end > elem.start, "case {case}: empty elementary span");
+            }
+            for pair in elementary.windows(2) {
+                assert!(
+                    pair[0].end <= pair[1].start,
+                    "case {case}: overlapping elementary spans"
+                );
+            }
+
+            // Brute-force per-second reference oracle on [0, HORIZON).
+            let nf = config.noise_floor.clamp(0.0, 1.0);
+            for t in 0..HORIZON {
+                let pt = ts(t as i64);
+                let mut family_max = [0.0_f64; SignalFamily::COUNT];
+                let mut oracle_codes = BTreeSet::new();
+                for iv in &intervals {
+                    if !iv.evidence.is_finite() || iv.end <= iv.start {
+                        continue;
+                    }
+                    let e = iv.evidence.clamp(0.0, 1.0);
+                    if e <= 0.0 || e < nf {
+                        continue;
+                    }
+                    if iv.start <= pt && pt < iv.end {
+                        let slot = &mut family_max[iv.family.index()];
+                        if e > *slot {
+                            *slot = e;
+                        }
+                        oracle_codes.insert(iv.flag.code.clone());
+                    }
+                }
+                let oracle_e = combine_family_evidences(&family_max, config.strategy);
+                let oracle_codes_vec: Vec<String> = oracle_codes.into_iter().collect();
+
+                let found = elementary.iter().find(|e| e.start <= pt && pt < e.end);
+                match found {
+                    None => {
+                        assert!(
+                            oracle_e <= 1e-12,
+                            "case {case} t={t}: sweep missed oracle_e={oracle_e}"
+                        );
+                        assert!(
+                            oracle_codes_vec.is_empty(),
+                            "case {case} t={t}: sweep missed codes={oracle_codes_vec:?}"
+                        );
+                    }
+                    Some(elem) => {
+                        assert!(
+                            (elem.evidence - oracle_e).abs() <= 1e-12,
+                            "case {case} t={t}: sweep={} oracle={oracle_e}",
+                            elem.evidence
+                        );
+                        assert_eq!(
+                            elem.flag_codes, oracle_codes_vec,
+                            "case {case} t={t}: flag codes mismatch"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn prop_boundedness_permutation_idempotence_monotonicity_splitting() {
+        let mut rng = SplitMix64::new(0xBEEF_CAFE_7788_0002);
+
+        for case in 0..240 {
+            let config = random_config(&mut rng);
+            let intervals = random_intervals(&mut rng, 120, 14);
+            let base_elem = evaluate_elementary_evidence(&intervals, &config);
+            let base_conf = overall_confidence_for_intervals(&intervals, &config);
+
+            // 1. Boundedness.
+            assert!(
+                base_conf.is_finite() && (0.0..=1.0).contains(&base_conf),
+                "case {case}: out of bounds conf={base_conf}"
+            );
+
+            // 2. Permutation invariance.
+            let mut shuffled = intervals.clone();
+            rng.shuffle(&mut shuffled);
+            assert_eq!(
+                base_elem,
+                evaluate_elementary_evidence(&shuffled, &config),
+                "case {case}: permutation changed elementary evidence"
+            );
+
+            // 3. Idempotence.
+            let mut dup = intervals.clone();
+            dup.extend(intervals.iter().cloned());
+            assert_eq!(
+                base_elem,
+                evaluate_elementary_evidence(&dup, &config),
+                "case {case}: duplication changed elementary evidence"
+            );
+
+            // 4. Monotonicity when adding a valid interval.
+            let mut added = intervals.clone();
+            let a = rng.gen_range(120) as i64;
+            let b = (a + 1 + rng.gen_range(120 - a as usize) as i64).min(120);
+            let extra_code = ALL_FLAG_CODES[rng.gen_range(ALL_FLAG_CODES.len())];
+            added.push(iv(a, b, extra_code, rng.gen_f64()));
+            let added_conf = overall_confidence_for_intervals(&added, &config);
+            assert!(
+                added_conf <= base_conf + 1e-12,
+                "case {case}: monotonicity violated ({added_conf} > {base_conf})"
+            );
+
+            // 5. Interval splitting invariance.
+            let mut split_all = Vec::with_capacity(intervals.len() * 2);
+            for item in &intervals {
+                let dur = (item.end - item.start).whole_seconds();
+                if dur >= 2 {
+                    let cut = 1 + rng.gen_range((dur - 1) as usize) as i64;
+                    let mid = item.start + Duration::seconds(cut);
+                    let mut left = item.clone();
+                    left.end = mid;
+                    left.flag.end = mid;
+                    let mut right = item.clone();
+                    right.start = mid;
+                    right.flag.start = mid;
+                    split_all.push(left);
+                    split_all.push(right);
+                } else {
+                    split_all.push(item.clone());
+                }
+            }
+            assert_eq!(
+                base_elem,
+                evaluate_elementary_evidence(&split_all, &config),
+                "case {case}: splitting changed elementary evidence"
+            );
+
+            // 6. Strategy weight ordering: Max == W(0) <= W(w1) <= W(w2) <= W(1) == NoisyOr.
+            let mut w1 = rng.gen_f64();
+            let mut w2 = rng.gen_f64();
+            if w1 > w2 {
+                std::mem::swap(&mut w1, &mut w2);
+            }
+            let e_max = overall_confidence_for_intervals(
+                &intervals,
+                &ConfidenceConfig {
+                    strategy: AggregationStrategy::Max,
+                    ..config.clone()
+                },
+            );
+            let e_w0 = overall_confidence_for_intervals(
+                &intervals,
+                &ConfidenceConfig {
+                    strategy: AggregationStrategy::WeightedNoisyOr {
+                        secondary_weight: 0.0,
+                    },
+                    ..config.clone()
+                },
+            );
+            let e_w1 = overall_confidence_for_intervals(
+                &intervals,
+                &ConfidenceConfig {
+                    strategy: AggregationStrategy::WeightedNoisyOr {
+                        secondary_weight: w1,
+                    },
+                    ..config.clone()
+                },
+            );
+            let e_w2 = overall_confidence_for_intervals(
+                &intervals,
+                &ConfidenceConfig {
+                    strategy: AggregationStrategy::WeightedNoisyOr {
+                        secondary_weight: w2,
+                    },
+                    ..config.clone()
+                },
+            );
+            let e_w1_full = overall_confidence_for_intervals(
+                &intervals,
+                &ConfidenceConfig {
+                    strategy: AggregationStrategy::WeightedNoisyOr {
+                        secondary_weight: 1.0,
+                    },
+                    ..config.clone()
+                },
+            );
+            let e_or = overall_confidence_for_intervals(
+                &intervals,
+                &ConfidenceConfig {
+                    strategy: AggregationStrategy::NoisyOr,
+                    ..config.clone()
+                },
+            );
+            // Note: conf = 1 - E, so order reverses: max >= w1 >= w2 >= noisy_or.
+            assert!((e_max - e_w0).abs() <= 1e-12);
+            assert!((e_w1_full - e_or).abs() <= 1e-12);
+            assert!(e_max + 1e-12 >= e_w1);
+            assert!(e_w1 + 1e-12 >= e_w2);
+            assert!(e_w2 + 1e-12 >= e_or);
+        }
+    }
+
+    #[test]
+    fn prop_chart_consistency_across_configs_and_resolutions() {
+        let mut rng = SplitMix64::new(0x1234_5678_9ABC_0003);
+        let spans = [1_200_i64, 10_000, 30_000];
+
+        for case in 0..180 {
+            let config = random_config(&mut rng);
+            let span_end = spans[rng.gen_range(spans.len())];
+            let max_t = span_end as usize;
+            let count = rng.gen_range(12);
+            let mut intervals = Vec::with_capacity(count);
+            for _ in 0..count {
+                let a = rng.gen_range(max_t) as i64;
+                let width = 1 + rng.gen_range(600.min(max_t - a as usize)) as i64;
+                let b = (a + width).min(span_end);
+                let code = ALL_FLAG_CODES[rng.gen_range(ALL_FLAG_CODES.len())];
+                intervals.push(iv(a, b, code, rng.gen_f64()));
+            }
+            let expected = overall_confidence_for_intervals(&intervals, &config);
+            let verdict = DetectorVerdict {
+                detector: "gen".to_owned(),
+                human_confidence: expected,
+                flags: intervals.iter().map(|i| i.flag.clone()).collect(),
+                evidence_intervals: intervals,
+            };
+
+            // Include zero-bucket (browser-only) cases every 3rd iteration.
+            let segs = if case % 3 == 0 {
+                Vec::new()
+            } else {
+                let b_count = 1 + rng.gen_range(8);
+                let mut buckets = Vec::with_capacity(b_count);
+                for _ in 0..b_count {
+                    let close_t = 10 + rng.gen_range((max_t.saturating_sub(10)).max(1)) as i64;
+                    buckets.push(InputBucket {
+                        occurred_at: ts(close_t),
+                        duration: std::time::Duration::from_secs(10),
+                        keypress_count: 5,
+                        mouse_click_count: 1,
+                        mouse_move_count: 10,
+                        kinematics: None,
+                    });
+                }
+                vec![ActivitySegment {
+                    start: ts(0),
+                    end: ts(span_end),
+                    is_idle: false,
+                    context: None,
+                    category: ActivityCategory::Uncategorized,
+                    buckets,
+                }]
+            };
+
+            let tl = compute_confidence_timeline_with_config(
+                &segs,
+                std::slice::from_ref(&verdict),
+                ts(0),
+                ts(span_end),
+                &config,
+            );
+            if expected < 1.0 - 1e-12 {
+                assert!(
+                    !tl.is_empty(),
+                    "case {case}: non-1.0 confidence produced empty timeline"
+                );
+                let tl_min = tl
+                    .iter()
+                    .map(|p| p.human_probability)
+                    .fold(1.0_f64, f64::min);
+                assert!(
+                    (tl_min - expected).abs() <= 1e-12,
+                    "case {case}: tl_min={tl_min} expected={expected}"
+                );
+            } else if !tl.is_empty() {
+                assert!(
+                    tl.iter()
+                        .all(|p| (p.human_probability - 1.0).abs() <= 1e-12)
+                );
+            }
+        }
     }
 }

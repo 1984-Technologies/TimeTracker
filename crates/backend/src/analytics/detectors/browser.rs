@@ -131,7 +131,7 @@ impl BrowserBehaviorDetector {
         struct TabSwitchPoint {
             at: OffsetDateTime,
             end: OffsetDateTime,
-            has_keyboard: bool,
+            first_keypress_at: Option<OffsetDateTime>,
         }
 
         let mut switches: Vec<TabSwitchPoint> = Vec::new();
@@ -145,7 +145,12 @@ impl BrowserBehaviorDetector {
                 continue;
             };
             let curr_tab = (ctx.browser_window_id, tab_id);
-            let has_keyboard = seg.buckets.iter().any(|b| b.keypress_count > 0);
+            let first_keypress_at = seg
+                .buckets
+                .iter()
+                .filter(|b| b.keypress_count > 0)
+                .map(InputBucket::start)
+                .min();
 
             if let Some(prev) = prev_tab
                 && prev != curr_tab
@@ -153,7 +158,7 @@ impl BrowserBehaviorDetector {
                 switches.push(TabSwitchPoint {
                     at: seg.start,
                     end: seg.end,
-                    has_keyboard,
+                    first_keypress_at,
                 });
             }
             prev_tab = Some(curr_tab);
@@ -161,6 +166,7 @@ impl BrowserBehaviorDetector {
 
         let switch_count = switches.len();
         let win_size = self.min_tab_switches.max(3);
+        let fast_win_size = self.min_tab_switches.max(7);
         if switch_count < win_size {
             return (switch_count, Vec::new());
         }
@@ -174,55 +180,79 @@ impl BrowserBehaviorDetector {
             cv: f64,
         }
 
-        let mut hits: Vec<SwitchHit> = Vec::new();
-        for window in switches.windows(win_size) {
-            if window.iter().any(|sw| sw.has_keyboard) {
-                continue;
+        let collect_hits = |local_win: usize, fast_mode: bool, hits: &mut Vec<SwitchHit>| {
+            if switch_count < local_win {
+                return;
             }
-
-            let mut intervals_sec = Vec::with_capacity(win_size - 1);
-            let mut valid = true;
-            for pair in window.windows(2) {
-                let dt = (pair[1].at - pair[0].at).as_seconds_f64();
-                if (2.0..=300.0).contains(&dt) {
-                    intervals_sec.push(dt);
-                } else {
-                    valid = false;
-                    break;
+            for window in switches.windows(local_win) {
+                let mut intervals_sec = Vec::with_capacity(local_win - 1);
+                let mut valid = true;
+                for pair in window.windows(2) {
+                    let dt = (pair[1].at - pair[0].at).as_seconds_f64();
+                    if (2.0..=300.0).contains(&dt) {
+                        intervals_sec.push(dt);
+                    } else {
+                        valid = false;
+                        break;
+                    }
                 }
-            }
-            if !valid || intervals_sec.len() + 1 < win_size {
-                continue;
-            }
-
-            let (mean, std_dev) = super::mean_and_std(&intervals_sec);
-            if mean <= 0.0 {
-                continue;
-            }
-            let cv = std_dev / mean;
-            // Для быстрых (< 10с) переключений требуем более строгий CV и >= 7 переключений,
-            // чтобы не ловить короткие человеческие сравнения вкладок.
-            let cv_threshold = if mean < 10.0 {
-                if switch_count < 7 {
+                if !valid || intervals_sec.len() + 1 < local_win {
                     continue;
                 }
-                self.max_tab_switch_cv.min(0.10)
-            } else {
-                self.max_tab_switch_cv
-            };
 
-            if cv <= cv_threshold {
+                let (mean, std_dev) = super::mean_and_std(&intervals_sec);
+                if mean <= 0.0 {
+                    continue;
+                }
+                // Строгое разделение окон по периоду, чтобы не дублировать попадания:
+                // быстрые (< 10с) требуют >= 7 локальных переключений и более строгий CV.
+                if fast_mode && mean >= 10.0 {
+                    continue;
+                }
+                if !fast_mode && mean < 10.0 {
+                    continue;
+                }
+
+                let cv = std_dev / mean;
+                let cv_threshold = if fast_mode {
+                    self.max_tab_switch_cv.min(0.10)
+                } else {
+                    self.max_tab_switch_cv
+                };
+                if cv > cv_threshold {
+                    continue;
+                }
+
+                // Ограничиваем конец эпизода одним периодом после последнего переключения,
+                // чтобы серия переключений не «растекалась» на последующее длительное чтение.
+                let last_sw = window.last().unwrap();
+                let period_cap = time::Duration::seconds_f64(mean.max(1.0));
+                let end = last_sw.end.min(last_sw.at + period_cap);
+
+                let has_keyboard_before_end = window[..window.len() - 1]
+                    .iter()
+                    .any(|sw| sw.first_keypress_at.is_some())
+                    || last_sw.first_keypress_at.is_some_and(|t| t < end);
+                if has_keyboard_before_end {
+                    continue;
+                }
+
                 let strength = linear_ramp_down(cv, cv_threshold, 0.0).max(0.45);
                 hits.push(SwitchHit {
                     start: window.first().unwrap().at,
-                    end: window.last().unwrap().end,
+                    end,
                     switch_times: window.iter().map(|sw| sw.at).collect(),
                     strength,
                     mean,
                     cv,
                 });
             }
-        }
+        };
+
+        let mut hits: Vec<SwitchHit> = Vec::new();
+        collect_hits(win_size, false, &mut hits);
+        collect_hits(fast_win_size, true, &mut hits);
+        hits.sort_by_key(|h| (h.start, h.end));
 
         let mut out = Vec::new();
         let mut i = 0;
@@ -289,9 +319,10 @@ impl BrowserBehaviorDetector {
             }
 
             for bucket in &seg.buckets {
-                if run.last().is_some_and(|prev| {
-                    (bucket.occurred_at - prev.occurred_at).as_seconds_f64() > 120.0
-                }) {
+                if run
+                    .last()
+                    .is_some_and(|prev| (bucket.start() - prev.end()).as_seconds_f64() > 120.0)
+                {
                     if let Some(iv) = self.evaluate_static_run(&run) {
                         out.push(iv);
                     }
@@ -323,8 +354,8 @@ impl BrowserBehaviorDetector {
         if run.len() < self.min_static_tab_motion_buckets {
             return None;
         }
-        let start = run.first().unwrap().occurred_at;
-        let end = run.last().unwrap().occurred_at + run.last().unwrap().duration;
+        let start = run.first().unwrap().start();
+        let end = run.last().unwrap().end();
         let total_span_sec = (end - start).as_seconds_f64().max(10.0);
         let density = (run.len() as f64 * 10.0) / total_span_sec;
         let mean_moves =
@@ -586,5 +617,108 @@ mod tests {
 
         assert_eq!(verdict.human_confidence, 1.0);
         assert!(verdict.flags.is_empty());
+    }
+
+    #[test]
+    fn does_not_flag_short_fast_comparison_when_day_has_many_other_switches() {
+        // 6 быстрых переключений (7 сегментов по 5с) в начале дня,
+        // а затем 20 обычных нерегулярных переключений позже — глобальный switch_count >= 7,
+        // но локально быстрое окно не должно срабатывать.
+        let mut segments = Vec::new();
+        for i in 0..7 {
+            let start = i * 5;
+            segments.push(browser_seg(
+                start,
+                start + 5,
+                500 + (i % 2),
+                vec![InputBucket {
+                    occurred_at: ts(start + 5),
+                    duration: Duration::from_secs(5),
+                    keypress_count: 0,
+                    mouse_click_count: 0,
+                    mouse_move_count: 1,
+                    kinematics: None,
+                }],
+            ));
+        }
+        let normal_gaps = [
+            42_i64, 130, 27, 95, 61, 180, 33, 112, 48, 88, 155, 29, 73, 140, 52, 101, 38, 165, 67,
+            120,
+        ];
+        let mut t = 600_i64;
+        for (i, gap) in normal_gaps.into_iter().enumerate() {
+            segments.push(browser_seg(
+                t,
+                t + gap,
+                600 + (i as i64 % 5),
+                vec![InputBucket {
+                    occurred_at: ts(t + 10),
+                    duration: Duration::from_secs(10),
+                    keypress_count: 8,
+                    mouse_click_count: 1,
+                    mouse_move_count: 15,
+                    kinematics: None,
+                }],
+            ));
+            t += gap;
+        }
+
+        let verdict = BrowserBehaviorDetector::default()
+            .evaluate(&segments)
+            .expect("verdict must be produced");
+
+        assert_eq!(verdict.human_confidence, 1.0);
+        assert!(verdict.flags.is_empty());
+    }
+
+    #[test]
+    fn bounds_periodic_tab_switching_evidence_before_subsequent_reading() {
+        // 8 быстрых 5-секундных переключений (t = 0..40s), после чего пользователь 10 минут читает
+        // последнюю вкладку [35, 635). Evidence не должен распространяться на чтение.
+        let mut segments = Vec::new();
+        for i in 0..7 {
+            let start = i * 5;
+            segments.push(browser_seg(
+                start,
+                start + 5,
+                200 + (i % 3),
+                vec![InputBucket {
+                    occurred_at: ts(start + 5),
+                    duration: Duration::from_secs(5),
+                    keypress_count: 0,
+                    mouse_click_count: 0,
+                    mouse_move_count: 1,
+                    kinematics: None,
+                }],
+            ));
+        }
+        segments.push(browser_seg(
+            35,
+            635,
+            201,
+            vec![InputBucket {
+                occurred_at: ts(45),
+                duration: Duration::from_secs(10),
+                keypress_count: 0,
+                mouse_click_count: 0,
+                mouse_move_count: 3,
+                kinematics: None,
+            }],
+        ));
+
+        let verdict = BrowserBehaviorDetector::default()
+            .evaluate(&segments)
+            .expect("verdict must be produced");
+
+        let flag = verdict
+            .flags
+            .iter()
+            .find(|f| f.code == "periodic_tab_switching")
+            .expect("expected periodic_tab_switching flag");
+        assert!(
+            flag.end <= ts(40),
+            "expected flag.end <= 40s, got {:?}",
+            flag.end
+        );
     }
 }

@@ -51,6 +51,9 @@ pub enum TelemetryKind {
 }
 
 /// 10-секундный срез активности мыши и клавиатуры.
+///
+/// `occurred_at` — момент закрытия окна (правая граница), поэтому бакет
+/// охватывает полуоткрытый интервал `[occurred_at - duration, occurred_at)`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct InputBucket {
     pub occurred_at: OffsetDateTime,
@@ -59,6 +62,18 @@ pub struct InputBucket {
     pub mouse_click_count: u64,
     pub mouse_move_count: u64,
     pub kinematics: Option<KinematicFeatures>,
+}
+
+impl InputBucket {
+    /// Левая граница интервала бакета (`occurred_at - duration`).
+    pub fn start(&self) -> OffsetDateTime {
+        self.occurred_at - self.duration
+    }
+
+    /// Правая граница интервала бакета (`occurred_at`).
+    pub fn end(&self) -> OffsetDateTime {
+        self.occurred_at
+    }
 }
 
 /// Кинематические признаки траекторий курсора за интервал бакета.

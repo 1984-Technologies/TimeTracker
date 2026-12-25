@@ -176,10 +176,12 @@ impl BucketCadenceDetector {
                 continue;
             }
 
-            let first = window.first().unwrap().occurred_at;
+            let first_bucket = window.first().unwrap();
+            let first = first_bucket.occurred_at;
             let last_bucket = window.last().unwrap();
             let last_at = last_bucket.occurred_at;
-            let end = last_at + last_bucket.duration;
+            let start = first_bucket.start();
+            let end = last_bucket.end();
 
             // Если внутри интервала между пульсами были реальные нажатия клавиш или клики,
             // это естественные паузы между набором текста, а не изолированный джиггер.
@@ -204,7 +206,7 @@ impl BucketCadenceDetector {
             if cv <= cv_threshold {
                 let strength = linear_ramp_down(cv, cv_threshold, 0.0).max(0.35);
                 hits.push(JigglerHit {
-                    start: first,
+                    start,
                     end,
                     pulse_times: window.iter().map(|b| b.occurred_at).collect(),
                     strength,
@@ -320,8 +322,8 @@ impl BucketCadenceDetector {
 
         let cv = std_dev / mean;
         if cv <= self.max_uniform_cv {
-            let start = run.first().unwrap().occurred_at;
-            let end = run.last().unwrap().occurred_at + run.last().unwrap().duration;
+            let start = run.first().unwrap().start();
+            let end = run.last().unwrap().end();
             let strength = linear_ramp_down(cv, self.max_uniform_cv, 0.05).max(0.40);
             let duration_factor =
                 0.55 + 0.45 * linear_ramp(motion_buckets.len() as f64, 12.0, 24.0);
@@ -347,8 +349,7 @@ impl BucketCadenceDetector {
 
         for &bucket in buckets {
             if run.last().is_some_and(|prev| {
-                (bucket.occurred_at - prev.occurred_at).as_seconds_f64()
-                    > self.max_mouse_only_gap_sec
+                (bucket.start() - prev.end()).as_seconds_f64() > self.max_mouse_only_gap_sec
             }) {
                 if let Some(iv) = self.evaluate_mouse_only_run(&run) {
                     out.push(iv);
@@ -377,8 +378,8 @@ impl BucketCadenceDetector {
         if run.len() < self.min_sustained_mouse_only_buckets {
             return None;
         }
-        let start = run.first().unwrap().occurred_at;
-        let end = run.last().unwrap().occurred_at + run.last().unwrap().duration;
+        let start = run.first().unwrap().start();
+        let end = run.last().unwrap().end();
         let total_span_sec = (end - start).as_seconds_f64().max(10.0);
         let density = (run.len() as f64 * 10.0) / total_span_sec;
         let mean_moves =
@@ -408,27 +409,24 @@ impl BucketCadenceDetector {
     }
 
     /// Проверка 4: Автокорреляция зацикленного записанного сценария (RecordedScriptCfg) по 10-секундной сетке.
+    ///
+    /// Для локализации короткого реплея внутри длинной живой смены оценивает скользящие окна
+    /// и подрезает несовпадающие края до фактических границ повторяющегося фрагмента.
     fn detect_cyclic_replay(&self, buckets: &[&InputBucket]) -> Vec<EvidenceInterval> {
         if buckets.len() < 12 {
             return Vec::new();
         }
 
-        // Split buckets into contiguous active blocks (gap <= 120s, bounded to 360 slots = 1 hour).
+        // Split buckets into contiguous active blocks (gap <= 120s).
         let mut blocks: Vec<Vec<&InputBucket>> = Vec::new();
         let mut current: Vec<&InputBucket> = Vec::new();
-        let mut current_start_slot: i64 = 0;
 
         for &bucket in buckets {
-            let slot = bucket.occurred_at.unix_timestamp().div_euclid(10);
-            let split = current.last().is_some_and(|prev| {
-                (bucket.occurred_at - prev.occurred_at).as_seconds_f64() > 120.0
-                    || (slot - current_start_slot) >= 360
-            });
-            if split {
+            if current
+                .last()
+                .is_some_and(|prev| (bucket.start() - prev.end()).as_seconds_f64() > 120.0)
+            {
                 blocks.push(std::mem::take(&mut current));
-            }
-            if current.is_empty() {
-                current_start_slot = slot;
             }
             current.push(bucket);
         }
@@ -437,12 +435,19 @@ impl BucketCadenceDetector {
         }
 
         let mut flags = Vec::new();
+        let mut seen_spans: HashSet<(OffsetDateTime, OffsetDateTime, usize)> = HashSet::new();
 
         for block in blocks {
-            let first_bucket = block.first().unwrap();
-            let last_bucket = block.last().unwrap();
-            let start_slot = first_bucket.occurred_at.unix_timestamp().div_euclid(10);
-            let end_slot = last_bucket.occurred_at.unix_timestamp().div_euclid(10);
+            let start_slot = block
+                .iter()
+                .map(|b| b.start().unix_timestamp().div_euclid(10))
+                .min()
+                .unwrap();
+            let end_slot = block
+                .iter()
+                .map(|b| b.start().unix_timestamp().div_euclid(10))
+                .max()
+                .unwrap();
             if end_slot < start_slot {
                 continue;
             }
@@ -453,14 +458,20 @@ impl BucketCadenceDetector {
 
             let mut raw = vec![[0_u64; 3]; n];
             let mut active = vec![false; n];
+            let mut slot_bounds: Vec<Option<(OffsetDateTime, OffsetDateTime)>> = vec![None; n];
             for bucket in &block {
-                let slot =
-                    (bucket.occurred_at.unix_timestamp().div_euclid(10) - start_slot) as usize;
+                let slot = (bucket.start().unix_timestamp().div_euclid(10) - start_slot) as usize;
                 if slot < n {
                     raw[slot][0] = raw[slot][0].saturating_add(bucket.keypress_count);
                     raw[slot][1] = raw[slot][1].saturating_add(bucket.mouse_click_count);
                     raw[slot][2] = raw[slot][2].saturating_add(bucket.mouse_move_count);
                     active[slot] = raw[slot][0] > 0 || raw[slot][1] > 0 || raw[slot][2] > 0;
+                    let b_start = bucket.start();
+                    let b_end = bucket.end();
+                    slot_bounds[slot] = Some(match slot_bounds[slot] {
+                        Some((s, e)) => (s.min(b_start), e.max(b_end)),
+                        None => (b_start, b_end),
+                    });
                 }
             }
 
@@ -475,16 +486,17 @@ impl BucketCadenceDetector {
                 })
                 .collect();
 
-            let autocorr_at = |lag: usize| -> Option<f64> {
-                if lag == 0 || lag >= n {
+            let autocorr_slice = |lo: usize, hi: usize, lag: usize| -> Option<f64> {
+                let len = hi.saturating_sub(lo);
+                if lag == 0 || lag >= len {
                     return None;
                 }
-                let overlap = n - lag;
+                let overlap = len - lag;
                 if overlap < 12 {
                     return None;
                 }
-                let nz_a = active[..overlap].iter().filter(|&&x| x).count();
-                let nz_b = active[lag..n].iter().filter(|&&x| x).count();
+                let nz_a = active[lo..lo + overlap].iter().filter(|&&x| x).count();
+                let nz_b = active[lo + lag..hi].iter().filter(|&&x| x).count();
                 if nz_a < 8 || nz_b < 8 {
                     return None;
                 }
@@ -494,17 +506,20 @@ impl BucketCadenceDetector {
                 let mut has_strong_channel = false;
 
                 for ch in 0..3 {
-                    let mean_a =
-                        features[..overlap].iter().map(|v| v[ch]).sum::<f64>() / (overlap as f64);
-                    let mean_b =
-                        features[lag..n].iter().map(|v| v[ch]).sum::<f64>() / (overlap as f64);
+                    let mean_a = features[lo..lo + overlap]
+                        .iter()
+                        .map(|v| v[ch])
+                        .sum::<f64>()
+                        / (overlap as f64);
+                    let mean_b = features[lo + lag..hi].iter().map(|v| v[ch]).sum::<f64>()
+                        / (overlap as f64);
 
                     let mut var_a = 0.0;
                     let mut var_b = 0.0;
                     let mut cov = 0.0;
                     for t in 0..overlap {
-                        let da = features[t][ch] - mean_a;
-                        let db = features[t + lag][ch] - mean_b;
+                        let da = features[lo + t][ch] - mean_a;
+                        let db = features[lo + t + lag][ch] - mean_b;
                         var_a += da * da;
                         var_b += db * db;
                         cov += da * db;
@@ -532,63 +547,172 @@ impl BucketCadenceDetector {
                 Some(corr_sum / (active_channels as f64))
             };
 
-            let max_lag = n.min(72) / 2;
-            if max_lag < 3 {
-                continue;
+            let eval_subrange =
+                |lo: usize, hi: usize, fixed_lag: Option<usize>| -> Option<(usize, f64)> {
+                    let len = hi.saturating_sub(lo);
+                    if len < 24 {
+                        return None;
+                    }
+                    let max_lag = len.min(72) / 2;
+                    if max_lag < 3 {
+                        return None;
+                    }
+
+                    let check_lag = |lag: usize| -> Option<f64> {
+                        if lag < 3 || lag > max_lag {
+                            return None;
+                        }
+                        let corr = autocorr_slice(lo, hi, lag)?;
+                        if corr < 0.85 {
+                            return None;
+                        }
+                        let overlap = len - lag;
+                        if overlap < 18 && !(overlap >= 12 && corr >= 0.90) {
+                            return None;
+                        }
+                        let prev_corr = autocorr_slice(lo, hi, lag - 1).unwrap_or(0.0);
+                        if corr - prev_corr < 0.15 {
+                            return None;
+                        }
+                        if lag < max_lag {
+                            let next_corr = autocorr_slice(lo, hi, lag + 1).unwrap_or(0.0);
+                            if corr - next_corr < 0.15 {
+                                return None;
+                            }
+                        }
+
+                        // Cycle richness guard: require at least 3 distinct quantized non-zero shapes in the first cycle
+                        // so uniform/binary typing rhythms do not trigger false positives.
+                        let shapes: HashSet<(u64, u64, u64)> = raw[lo..lo + lag]
+                            .iter()
+                            .enumerate()
+                            .filter(|(idx, _)| active[lo + *idx])
+                            .map(|(_, c)| (c[0] / 5, c[1], c[2] / 10))
+                            .collect();
+                        if shapes.len() < 3 {
+                            return None;
+                        }
+                        Some(corr)
+                    };
+
+                    if let Some(lag) = fixed_lag {
+                        return check_lag(lag).map(|corr| (lag, corr));
+                    }
+
+                    let mut best: Option<(usize, f64)> = None;
+                    for lag in 3..=max_lag {
+                        let Some(corr) = check_lag(lag) else {
+                            continue;
+                        };
+                        if best.is_none_or(|(_, best_corr)| corr > best_corr) {
+                            best = Some((lag, corr));
+                        }
+                    }
+                    best
+                };
+
+            let mut windows: Vec<(usize, usize)> = Vec::new();
+            if n <= 36 {
+                windows.push((0, n));
+            } else {
+                let mut add_sliding = |win_len: usize, step: usize| {
+                    if win_len > n {
+                        return;
+                    }
+                    let mut start = 0;
+                    while start + win_len <= n {
+                        windows.push((start, start + win_len));
+                        start += step;
+                    }
+                    let tail = (n - win_len, n);
+                    if windows.last().copied() != Some(tail) {
+                        windows.push(tail);
+                    }
+                };
+                add_sliding(24, 6);
+                add_sliding(36, 6);
+                if n >= 48 {
+                    add_sliding(72.min(n), 12);
+                }
             }
 
-            let mut best: Option<(usize, f64)> = None;
-            for lag in 3..=max_lag {
-                let Some(corr) = autocorr_at(lag) else {
+            for (w_lo, w_hi) in windows {
+                let Some((best_lag, initial_corr)) = eval_subrange(w_lo, w_hi, None) else {
                     continue;
                 };
-                if corr < 0.85 {
-                    continue;
+
+                let mut sub_lo = w_lo;
+                let mut sub_hi = w_hi;
+                let mut curr_corr = initial_corr;
+                let min_len = (2 * best_lag).max(24);
+
+                while sub_lo < sub_hi && !active[sub_lo] {
+                    sub_lo += 1;
                 }
-                let overlap = n - lag;
-                if overlap < 18 && !(overlap >= 12 && corr >= 0.90) {
-                    continue;
+                while sub_hi > sub_lo && !active[sub_hi - 1] {
+                    sub_hi -= 1;
                 }
 
-                let prev_corr = autocorr_at(lag - 1).unwrap_or(0.0);
-                if corr - prev_corr < 0.15 {
-                    continue;
-                }
-                if lag < max_lag {
-                    let next_corr = autocorr_at(lag + 1).unwrap_or(0.0);
-                    if corr - next_corr < 0.15 {
-                        continue;
+                // Подрезаем несовпадающие края, пока это строго улучшает корреляцию на выбранном лаге.
+                loop {
+                    let mut trimmed = false;
+                    if sub_hi.saturating_sub(sub_lo) > min_len
+                        && let Some((_, c)) = eval_subrange(sub_lo + 1, sub_hi, Some(best_lag))
+                        && c > curr_corr + 1e-6
+                    {
+                        sub_lo += 1;
+                        curr_corr = c;
+                        trimmed = true;
+                    }
+                    if sub_hi.saturating_sub(sub_lo) > min_len
+                        && let Some((_, c)) = eval_subrange(sub_lo, sub_hi - 1, Some(best_lag))
+                        && c > curr_corr + 1e-6
+                    {
+                        sub_hi -= 1;
+                        curr_corr = c;
+                        trimmed = true;
+                    }
+                    if !trimmed {
+                        break;
                     }
                 }
 
-                // Cycle richness guard: require at least 3 distinct quantized non-zero shapes in the first cycle
-                // so uniform/binary typing rhythms do not trigger false positives.
-                let shapes: HashSet<(u64, u64, u64)> = raw[..lag]
-                    .iter()
-                    .enumerate()
-                    .filter(|(idx, _)| active[*idx])
-                    .map(|(_, c)| (c[0] / 5, c[1], c[2] / 10))
-                    .collect();
-                if shapes.len() < 3 {
+                while sub_lo < sub_hi && !active[sub_lo] {
+                    sub_lo += 1;
+                }
+                while sub_hi > sub_lo && !active[sub_hi - 1] {
+                    sub_hi -= 1;
+                }
+                if sub_lo >= sub_hi {
                     continue;
                 }
 
-                if best.is_none_or(|(_, best_corr)| corr > best_corr) {
-                    best = Some((lag, corr));
+                let mut ev_start: Option<OffsetDateTime> = None;
+                let mut ev_end: Option<OffsetDateTime> = None;
+                for item in &slot_bounds[sub_lo..sub_hi] {
+                    if let Some((s, e)) = *item {
+                        ev_start = Some(ev_start.map_or(s, |cur| cur.min(s)));
+                        ev_end = Some(ev_end.map_or(e, |cur| cur.max(e)));
+                    }
                 }
-            }
+                let (Some(start), Some(end)) = (ev_start, ev_end) else {
+                    continue;
+                };
+                if !seen_spans.insert((start, end, best_lag)) {
+                    continue;
+                }
 
-            if let Some((best_lag, best_corr)) = best {
-                let strength = 0.45 + 0.55 * linear_ramp(best_corr, 0.85, 0.97);
-                let cycles = (n - best_lag) as f64 / (best_lag as f64);
+                let strength = 0.45 + 0.55 * linear_ramp(curr_corr, 0.85, 0.97);
+                let sub_len = sub_hi - sub_lo;
+                let cycles = sub_len.saturating_sub(best_lag) as f64 / (best_lag as f64);
                 let duration_factor = 0.65 + 0.35 * linear_ramp(cycles, 1.5, 3.0);
                 let evidence = self.config.cap_cyclic_replay * strength * duration_factor;
                 if let Some(iv) = self.build_evidence(
-                    first_bucket.occurred_at,
-                    last_bucket.occurred_at + last_bucket.duration,
+                    start,
+                    end,
                     "cyclic_replay_pattern",
                     format!(
-                        "Repeating input sequence detected (period ~{} s, correlation={best_corr:.2}): possible looped macro or recorded replay",
+                        "Repeating input sequence detected (period ~{} s, correlation={curr_corr:.2}): possible looped macro or recorded replay",
                         best_lag * 10
                     ),
                     evidence,
@@ -947,8 +1071,8 @@ mod tests {
             .iter()
             .find(|f| f.code == "sustained_mouse_only_no_keyboard")
             .expect("expected sustained_mouse_only_no_keyboard flag");
-        assert_eq!(flag.start, ts(1000));
-        assert_eq!(flag.end, ts(t + 10));
+        assert_eq!(flag.start, ts(990));
+        assert_eq!(flag.end, ts(t));
     }
 
     #[test]
@@ -1078,6 +1202,100 @@ mod tests {
                 .flags
                 .iter()
                 .any(|f| f.code == "sustained_mouse_only_no_keyboard")
+        );
+    }
+
+    #[test]
+    fn localizes_cyclic_replay_inside_longer_human_shift() {
+        // 10 минут живой работы (60 бакетов) + 4 минуты (24 бакета) зацикленного реплея + 10 минут живой работы.
+        let mut buckets = Vec::new();
+        let mut t = 1000_i64;
+        let human_pattern: [(u64, u64, u64); 10] = [
+            (35, 1, 28),
+            (52, 0, 4),
+            (12, 2, 90),
+            (0, 1, 15),
+            (64, 0, 18),
+            (41, 0, 6),
+            (8, 1, 52),
+            (29, 0, 12),
+            (73, 0, 3),
+            (5, 2, 77),
+        ];
+
+        for i in 0..60 {
+            let (k, c, m) = human_pattern[i % human_pattern.len()];
+            let vary = (i as u64 * 7) % 19;
+            buckets.push(InputBucket {
+                occurred_at: ts(t),
+                duration: Duration::from_secs(10),
+                keypress_count: k + vary,
+                mouse_click_count: c + u64::from(i % 5 == 0),
+                mouse_move_count: m + vary * 3,
+                kinematics: None,
+            });
+            t += 10;
+        }
+
+        let replay_start = ts(t - 10);
+        let template = [
+            (42_u64, 0_u64, 10_u64),
+            (0, 2, 120),
+            (18, 1, 55),
+            (0, 0, 2),
+            (65, 0, 32),
+            (5, 3, 95),
+        ];
+        for cycle in 0..4 {
+            for &(k, c, m) in &template {
+                let jitter = if cycle % 2 == 0 { 1.0 } else { 0.96 };
+                buckets.push(InputBucket {
+                    occurred_at: ts(t),
+                    duration: Duration::from_secs(10),
+                    keypress_count: (k as f64 * jitter).round() as u64,
+                    mouse_click_count: c,
+                    mouse_move_count: (m as f64 * jitter).round() as u64,
+                    kinematics: None,
+                });
+                t += 10;
+            }
+        }
+        let replay_end = ts(t - 10);
+
+        for i in 0..60 {
+            let (k, c, m) = human_pattern[(i + 3) % human_pattern.len()];
+            let vary = (i as u64 * 11) % 23;
+            buckets.push(InputBucket {
+                occurred_at: ts(t),
+                duration: Duration::from_secs(10),
+                keypress_count: k + vary,
+                mouse_click_count: c + u64::from(i % 4 == 1),
+                mouse_move_count: m + vary * 2,
+                kinematics: None,
+            });
+            t += 10;
+        }
+
+        let verdict = BucketCadenceDetector::default()
+            .evaluate(&[make_segment(buckets)])
+            .expect("verdict must be produced");
+
+        let flag = verdict
+            .flags
+            .iter()
+            .find(|f| f.code == "cyclic_replay_pattern")
+            .expect("expected cyclic_replay_pattern inside longer shift");
+        assert!(
+            flag.start >= replay_start - time::Duration::seconds(60),
+            "replay flag started too early: {:?} vs replay_start={:?}",
+            flag.start,
+            replay_start
+        );
+        assert!(
+            flag.end <= replay_end + time::Duration::seconds(60),
+            "replay flag ended too late: {:?} vs replay_end={:?}",
+            flag.end,
+            replay_end
         );
     }
 }

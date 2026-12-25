@@ -33,6 +33,7 @@ pub struct AnalyticsEngine {
     source: Arc<dyn TelemetrySource>,
     classifier: Arc<dyn ActivityClassifier>,
     detectors: Vec<Arc<dyn AuthenticityDetector>>,
+    confidence_config: detectors::ConfidenceConfig,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -139,6 +140,7 @@ impl AnalyticsEngine {
             source,
             classifier,
             detectors,
+            confidence_config: detectors::ConfidenceConfig::default(),
         }
     }
 
@@ -258,6 +260,7 @@ impl AnalyticsEngine {
         )?;
         let rules_classifier = Arc::clone(&self.classifier);
         let detectors = self.detectors.clone();
+        let confidence_config = self.confidence_config.clone();
 
         tokio::task::spawn_blocking(move || {
             let calibration = if corrections.is_empty() {
@@ -313,7 +316,7 @@ impl AnalyticsEngine {
                     .iter()
                     .filter_map(|detector| detector.evaluate(&dev_segments))
                     .collect();
-                let dev_confidence = aggregate_confidence(&dev_verdicts);
+                let dev_confidence = aggregate_confidence(&dev_verdicts, &confidence_config);
                 let dev_intervals = activity_intervals_cached(
                     &dev_segments,
                     &calibration,
@@ -438,6 +441,7 @@ impl AnalyticsEngine {
         let excluded_owned = excluded_devices.cloned();
         let rules_classifier = Arc::clone(&self.classifier);
         let detectors = self.detectors.clone();
+        let confidence_config = self.confidence_config.clone();
 
         tokio::task::spawn_blocking(move || {
             let mut events = events;
@@ -507,18 +511,21 @@ impl AnalyticsEngine {
                     .iter()
                     .filter_map(|detector| detector.evaluate(&dev_segments))
                     .collect();
-                let dev_confidence = aggregate_confidence(&dev_verdicts);
-                let dev_confidence_timeline = probabilistic::compute_confidence_timeline(
-                    &dev_segments,
-                    &dev_verdicts,
-                    start,
-                    effective_end,
-                );
+                let dev_confidence = aggregate_confidence(&dev_verdicts, &confidence_config);
+                let dev_confidence_timeline =
+                    probabilistic::compute_confidence_timeline_with_config(
+                        &dev_segments,
+                        &dev_verdicts,
+                        start,
+                        effective_end,
+                        &confidence_config,
+                    );
                 let dev_human_confidence_distribution =
-                    probabilistic::compute_human_confidence_distribution_with_verdicts(
+                    probabilistic::compute_human_confidence_distribution_with_config(
                         &dev_segments,
                         &dev_verdicts,
                         dev_confidence,
+                        &confidence_config,
                     );
                 let dev_kinematic_distributions =
                     probabilistic::compute_kinematic_distributions(&dev_segments);
@@ -734,11 +741,20 @@ impl AnalyticsEngine {
     }
 
     pub fn with_defaults(source: Arc<dyn TelemetrySource>) -> Self {
-        Self::new(
+        Self::with_confidence_config(source, detectors::ConfidenceConfig::default())
+    }
+
+    pub fn with_confidence_config(
+        source: Arc<dyn TelemetrySource>,
+        confidence_config: detectors::ConfidenceConfig,
+    ) -> Self {
+        let detectors = detectors::default_detectors_with_config(confidence_config.clone());
+        Self {
             source,
-            Arc::new(classifier::RuleBasedClassifier),
-            detectors::default_detectors(),
-        )
+            classifier: Arc::new(classifier::RuleBasedClassifier),
+            detectors,
+            confidence_config,
+        }
     }
 }
 
@@ -863,11 +879,11 @@ fn compute_median(values: &mut [u64]) -> u64 {
     }
 }
 
-fn aggregate_confidence(verdicts: &[DetectorVerdict]) -> Option<f64> {
-    detectors::evidence::overall_confidence(
-        verdicts,
-        &detectors::evidence::ConfidenceConfig::default(),
-    )
+fn aggregate_confidence(
+    verdicts: &[DetectorVerdict],
+    config: &detectors::ConfidenceConfig,
+) -> Option<f64> {
+    detectors::evidence::overall_confidence(verdicts, config)
 }
 
 fn app_rule(rules: &HashMap<String, ActivityLabel>, app_id: &str) -> Option<ActivityLabel> {
@@ -1367,7 +1383,8 @@ mod tests {
     }
     #[test]
     fn aggregate_confidence_is_none_when_empty_and_zero_when_any_detector_fails() {
-        assert_eq!(aggregate_confidence(&[]), None);
+        let cfg = detectors::ConfidenceConfig::default();
+        assert_eq!(aggregate_confidence(&[], &cfg), None);
 
         let mixed = vec![
             DetectorVerdict {
@@ -1383,7 +1400,7 @@ mod tests {
                 evidence_intervals: Vec::new(),
             },
         ];
-        assert_eq!(aggregate_confidence(&mixed), Some(0.0));
+        assert_eq!(aggregate_confidence(&mixed, &cfg), Some(0.0));
     }
 
     #[tokio::test]
@@ -1718,6 +1735,148 @@ mod tests {
         assert_eq!(
             summary.overall_human_confidence,
             full.overall_human_confidence
+        );
+    }
+
+    #[tokio::test]
+    async fn insufficient_telemetry_returns_none_confidence_and_empty_timeline() {
+        let dev = DeviceId(Uuid::from_u128(401));
+        let mut events = vec![
+            TelemetryEvent {
+                device_id: dev,
+                occurred_at: ts(0),
+                kind: TelemetryKind::Heartbeat,
+            },
+            TelemetryEvent {
+                device_id: dev,
+                occurred_at: ts(60),
+                kind: TelemetryKind::Heartbeat,
+            },
+        ];
+        for t in [10_i64, 20, 30] {
+            events.push(TelemetryEvent {
+                device_id: dev,
+                occurred_at: ts(t),
+                kind: TelemetryKind::InputSummary(InputBucket {
+                    occurred_at: ts(t),
+                    duration: Duration::from_secs(10),
+                    keypress_count: 10,
+                    mouse_click_count: 1,
+                    mouse_move_count: 12,
+                    kinematics: None,
+                }),
+            });
+        }
+
+        let engine = AnalyticsEngine::with_defaults(Arc::new(StaticSource(events)));
+        let report = engine
+            .analyze_user(UserId(Uuid::new_v4()), ts(0), ts(60), ClassifierMode::Rules)
+            .await
+            .unwrap();
+        assert_eq!(report.overall_human_confidence, None);
+        assert!(report.confidence_timeline.is_empty());
+        assert_eq!(report.human_confidence_distribution, None);
+    }
+
+    #[tokio::test]
+    async fn propagates_custom_confidence_config_end_to_end() {
+        let dev = DeviceId(Uuid::from_u128(402));
+        let mut events = vec![TelemetryEvent {
+            device_id: dev,
+            occurred_at: ts(0),
+            kind: TelemetryKind::Heartbeat,
+        }];
+        for t in (60..=300).step_by(60) {
+            events.push(TelemetryEvent {
+                device_id: dev,
+                occurred_at: ts(t),
+                kind: TelemetryKind::Heartbeat,
+            });
+        }
+        // Overlapping two-family bot signals: Trajectory + ClickTargeting across 120s.
+        for i in 1..=12 {
+            let t = i * 10;
+            events.push(TelemetryEvent {
+                device_id: dev,
+                occurred_at: ts(t),
+                kind: TelemetryKind::InputSummary(InputBucket {
+                    occurred_at: ts(t),
+                    duration: Duration::from_secs(10),
+                    keypress_count: 0,
+                    mouse_click_count: 2,
+                    mouse_move_count: 40,
+                    kinematics: Some(KinematicFeatures {
+                        trajectory_count: 4,
+                        mean_throughput_bps: 9.2,
+                        throughput_variance: 0.005,
+                        mean_velocity_asymmetry: 0.50,
+                        mean_straightness_ratio: 1.001,
+                        mean_pre_click_hover_ms: 0.0,
+                        approach_angle_alignment: 0.0,
+                    }),
+                }),
+            });
+        }
+
+        let user = UserId(Uuid::new_v4());
+        let max_report = AnalyticsEngine::with_confidence_config(
+            Arc::new(StaticSource(events.clone())),
+            detectors::ConfidenceConfig {
+                strategy: detectors::AggregationStrategy::Max,
+                ..Default::default()
+            },
+        )
+        .analyze_user(user, ts(0), ts(300), ClassifierMode::Rules)
+        .await
+        .unwrap();
+
+        let noisy_or_report = AnalyticsEngine::with_confidence_config(
+            Arc::new(StaticSource(events.clone())),
+            detectors::ConfidenceConfig {
+                strategy: detectors::AggregationStrategy::NoisyOr,
+                ..Default::default()
+            },
+        )
+        .analyze_user(user, ts(0), ts(300), ClassifierMode::Rules)
+        .await
+        .unwrap();
+
+        let filtered_report = AnalyticsEngine::with_confidence_config(
+            Arc::new(StaticSource(events)),
+            detectors::ConfidenceConfig {
+                noise_floor: 0.99,
+                ..Default::default()
+            },
+        )
+        .analyze_user(user, ts(0), ts(300), ClassifierMode::Rules)
+        .await
+        .unwrap();
+
+        let max_c = max_report.overall_human_confidence.unwrap();
+        let or_c = noisy_or_report.overall_human_confidence.unwrap();
+        assert!(or_c < max_c, "expected NoisyOr ({or_c}) < Max ({max_c})");
+
+        let max_tl_min = max_report
+            .confidence_timeline
+            .iter()
+            .map(|p| p.human_probability)
+            .fold(1.0_f64, f64::min);
+        let or_tl_min = noisy_or_report
+            .confidence_timeline
+            .iter()
+            .map(|p| p.human_probability)
+            .fold(1.0_f64, f64::min);
+        assert!((max_tl_min - max_c).abs() < 1e-12);
+        assert!((or_tl_min - or_c).abs() < 1e-12);
+        assert!(max_report.human_confidence_distribution.is_some());
+        assert!(noisy_or_report.human_confidence_distribution.is_some());
+
+        assert_eq!(filtered_report.overall_human_confidence, Some(1.0));
+        assert!(
+            filtered_report
+                .confidence_timeline
+                .iter()
+                .all(|p| (p.human_probability - 1.0).abs() < 1e-12)
         );
     }
 }
