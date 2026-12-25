@@ -42,35 +42,58 @@ impl AuthenticityDetector for BrowserBehaviorDetector {
     }
 
     fn evaluate(&self, timeline: &[ActivitySegment]) -> Option<DetectorVerdict> {
-        let browser_segments: Vec<&ActivitySegment> = timeline
-            .iter()
-            .filter(|seg| !seg.is_idle)
-            .filter(|seg| {
-                seg.context
-                    .as_ref()
-                    .and_then(|c| c.browser_tab_id)
-                    .is_some()
-            })
-            .collect();
+        // Разбиваем активную телеметрию на непрерывные участки (сброс на Idle и оффлайн-разрывах),
+        // сохраняя внутри каждого участка только сегменты с `browser_tab_id`.
+        let mut browser_runs: Vec<Vec<&ActivitySegment>> = Vec::new();
+        let mut current_run: Vec<&ActivitySegment> = Vec::new();
+        let mut prev_active_end: Option<OffsetDateTime> = None;
 
-        if browser_segments.is_empty() {
+        for seg in timeline {
+            if seg.is_idle {
+                if !current_run.is_empty() {
+                    browser_runs.push(std::mem::take(&mut current_run));
+                }
+                prev_active_end = None;
+                continue;
+            }
+            if prev_active_end.is_some_and(|prev_end| seg.start > prev_end)
+                && !current_run.is_empty()
+            {
+                browser_runs.push(std::mem::take(&mut current_run));
+            }
+            prev_active_end = Some(seg.end);
+            if seg
+                .context
+                .as_ref()
+                .and_then(|c| c.browser_tab_id)
+                .is_some()
+            {
+                current_run.push(seg);
+            }
+        }
+        if !current_run.is_empty() {
+            browser_runs.push(current_run);
+        }
+
+        if browser_runs.is_empty() {
             return None;
         }
 
-        let total_browser_buckets: usize =
-            browser_segments.iter().map(|seg| seg.buckets.len()).sum();
+        let mut total_browser_buckets: usize = 0;
+        let mut total_switch_count: usize = 0;
+        let mut evidence_intervals: Vec<EvidenceInterval> = Vec::new();
 
-        let (switch_count, switch_evidence) = self.detect_periodic_tab_switching(&browser_segments);
-        let static_evidence = self.detect_static_tab_synthetic_motion(&browser_segments);
-
-        let mut evidence_intervals =
-            Vec::with_capacity(switch_evidence.len() + static_evidence.len());
-        evidence_intervals.extend(switch_evidence);
-        evidence_intervals.extend(static_evidence);
+        for run in &browser_runs {
+            total_browser_buckets += run.iter().map(|seg| seg.buckets.len()).sum::<usize>();
+            let (switch_count, switch_evidence) = self.detect_periodic_tab_switching(run);
+            total_switch_count += switch_count;
+            evidence_intervals.extend(switch_evidence);
+            evidence_intervals.extend(self.detect_static_tab_synthetic_motion(run));
+        }
 
         // Проверка достаточности телеметрии: не возвращаем 100% при единичном сегменте без данных.
         if evidence_intervals.is_empty()
-            && switch_count < self.min_tab_switches
+            && total_switch_count < self.min_tab_switches
             && total_browser_buckets < self.min_static_tab_motion_buckets
         {
             return None;
@@ -719,6 +742,68 @@ mod tests {
             flag.end <= ts(40),
             "expected flag.end <= 40s, got {:?}",
             flag.end
+        );
+    }
+
+    #[test]
+    fn does_not_bridge_browser_activity_across_idle() {
+        let idle = |s: i64, e: i64| ActivitySegment {
+            start: ts(s),
+            end: ts(e),
+            is_idle: true,
+            context: None,
+            category: ActivityCategory::Uncategorized,
+            buckets: Vec::new(),
+        };
+        let det = BrowserBehaviorDetector::default();
+
+        // 1. Static-tab mouse-only: 10 buckets before 30s Idle + 10 buckets on same tab after Idle.
+        let mk_mo = |start_t: i64| -> Vec<InputBucket> {
+            (0..10)
+                .map(|i| InputBucket {
+                    occurred_at: ts(start_t + (i + 1) * 10),
+                    duration: Duration::from_secs(10),
+                    keypress_count: 0,
+                    mouse_click_count: 0,
+                    mouse_move_count: 40,
+                    kinematics: None,
+                })
+                .collect()
+        };
+        let static_v = det
+            .evaluate(&[
+                browser_seg(0, 100, 77, mk_mo(0)),
+                idle(100, 130),
+                browser_seg(130, 230, 77, mk_mo(130)),
+            ])
+            .expect("verdict must exist");
+        assert!(
+            !static_v
+                .flags
+                .iter()
+                .any(|f| f.code == "static_browser_tab_synthetic_motion")
+        );
+
+        // 2. Periodic tab switching: 4 switches before Idle + 4 switches after Idle.
+        let mut switch_timeline = Vec::new();
+        for i in 0..5 {
+            switch_timeline.push(browser_seg(i * 30, (i + 1) * 30, 100 + (i % 2), vec![]));
+        }
+        switch_timeline.push(idle(150, 180));
+        for i in 0..5 {
+            switch_timeline.push(browser_seg(
+                180 + i * 30,
+                180 + (i + 1) * 30,
+                100 + ((i + 1) % 2),
+                vec![],
+            ));
+        }
+        let switch_v = det.evaluate(&switch_timeline).expect("verdict must exist");
+        assert!(
+            !switch_v
+                .flags
+                .iter()
+                .any(|f| f.code == "periodic_tab_switching")
         );
     }
 }

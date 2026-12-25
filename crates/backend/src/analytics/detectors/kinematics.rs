@@ -1269,4 +1269,67 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn does_not_bridge_kinematic_windows_across_idle_and_respects_bucket_bounds() {
+        // 4 bot buckets before a short 10s Idle + 4 bot buckets after Idle -> must return None.
+        let before: Vec<InputBucket> = (0..4)
+            .map(|i| bucket(10 + i * 10, bot_features()))
+            .collect();
+        let after: Vec<InputBucket> = (0..4)
+            .map(|i| bucket(60 + i * 10, bot_features()))
+            .collect();
+        let idle_split = vec![
+            ActivitySegment {
+                start: ts(0),
+                end: ts(40),
+                is_idle: false,
+                context: None,
+                category: ActivityCategory::DeepWork { project: None },
+                buckets: before,
+            },
+            ActivitySegment {
+                start: ts(40),
+                end: ts(50),
+                is_idle: true,
+                context: None,
+                category: ActivityCategory::Uncategorized,
+                buckets: Vec::new(),
+            },
+            ActivitySegment {
+                start: ts(50),
+                end: ts(90),
+                is_idle: false,
+                context: None,
+                category: ActivityCategory::DeepWork { project: None },
+                buckets: after,
+            },
+        ];
+        assert!(
+            FittsKinematicDetector::default()
+                .evaluate(&idle_split)
+                .is_none()
+        );
+
+        // 8-bucket bot run with occurred_at = 1010..=1080 (dur=10s) -> exact [1000, 1080).
+        let run: Vec<InputBucket> = (0..8)
+            .map(|i| bucket(1010 + i * 10, bot_features()))
+            .collect();
+        let seg = ActivitySegment {
+            start: ts(1000),
+            end: ts(1080),
+            is_idle: false,
+            context: None,
+            category: ActivityCategory::DeepWork { project: None },
+            buckets: run,
+        };
+        let verdict = FittsKinematicDetector::default()
+            .evaluate(&[seg])
+            .expect("verdict must be produced");
+        assert!(!verdict.flags.is_empty());
+        for flag in &verdict.flags {
+            assert_eq!(flag.start, ts(1000), "unexpected start for {}", flag.code);
+            assert_eq!(flag.end, ts(1080), "unexpected end for {}", flag.code);
+        }
+    }
 }

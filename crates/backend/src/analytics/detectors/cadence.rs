@@ -54,27 +54,53 @@ impl AuthenticityDetector for BucketCadenceDetector {
     }
 
     fn evaluate(&self, timeline: &[ActivitySegment]) -> Option<DetectorVerdict> {
-        let mut active_buckets: Vec<&InputBucket> = Vec::new();
+        // Разбиваем активную телеметрию на непрерывные участки: не склеиваем серии
+        // через Idle-сегменты или оффлайн-разрывы между активными сегментами.
+        let mut active_runs: Vec<Vec<&InputBucket>> = Vec::new();
+        let mut current_run: Vec<&InputBucket> = Vec::new();
+        let mut prev_active_end: Option<OffsetDateTime> = None;
+        let mut total_active_buckets: usize = 0;
         let mut total_active_ms: u64 = 0;
 
         for seg in timeline {
-            if !seg.is_idle {
-                total_active_ms = total_active_ms
-                    .saturating_add(u64::try_from(seg.duration().as_millis()).unwrap_or(0));
-                active_buckets.extend(seg.buckets.iter());
+            if seg.is_idle {
+                if !current_run.is_empty() {
+                    active_runs.push(std::mem::take(&mut current_run));
+                }
+                prev_active_end = None;
+                continue;
             }
+            if prev_active_end.is_some_and(|prev_end| seg.start > prev_end)
+                && !current_run.is_empty()
+            {
+                active_runs.push(std::mem::take(&mut current_run));
+            }
+            total_active_ms = total_active_ms
+                .saturating_add(u64::try_from(seg.duration().as_millis()).unwrap_or(0));
+            total_active_buckets += seg.buckets.len();
+            current_run.extend(seg.buckets.iter());
+            prev_active_end = Some(seg.end);
+        }
+        if !current_run.is_empty() {
+            active_runs.push(current_run);
         }
 
-        // Если активных бакетов слишком мало (меньше минуты активности), статистику строить рано
-        if active_buckets.len() < 6 || total_active_ms == 0 {
+        // Если активных бакетов слишком мало (меньше минуты активности), статистику строить рано.
+        let min_evaluable_run = self.min_jiggler_pulses.clamp(3, 6);
+        if total_active_buckets < 6
+            || total_active_ms == 0
+            || active_runs.iter().all(|run| run.len() < min_evaluable_run)
+        {
             return None;
         }
 
         let mut evidence_intervals: Vec<EvidenceInterval> = Vec::new();
-        evidence_intervals.extend(self.detect_periodic_jiggler(&active_buckets));
-        evidence_intervals.extend(self.detect_uniform_synthetic_motion(&active_buckets));
-        evidence_intervals.extend(self.detect_sustained_mouse_only(&active_buckets));
-        evidence_intervals.extend(self.detect_cyclic_replay(&active_buckets));
+        for run in &active_runs {
+            evidence_intervals.extend(self.detect_periodic_jiggler(run));
+            evidence_intervals.extend(self.detect_uniform_synthetic_motion(run));
+            evidence_intervals.extend(self.detect_sustained_mouse_only(run));
+            evidence_intervals.extend(self.detect_cyclic_replay(run));
+        }
 
         let confidence = overall_confidence_for_intervals(&evidence_intervals, &self.config);
         let flags = super::merge_overlapping_flags(
@@ -263,7 +289,7 @@ impl BucketCadenceDetector {
         for &bucket in buckets {
             if run
                 .last()
-                .is_some_and(|prev| (bucket.occurred_at - prev.occurred_at).as_seconds_f64() > 25.0)
+                .is_some_and(|prev| (bucket.start() - prev.end()).as_seconds_f64() > 15.0)
             {
                 if let Some(iv) = self.evaluate_motion_run(&run) {
                     out.push(iv);
@@ -1297,5 +1323,294 @@ mod tests {
             flag.end,
             replay_end
         );
+    }
+
+    #[test]
+    fn does_not_bridge_cadence_detectors_across_idle() {
+        let idle_seg = |s: i64, e: i64| ActivitySegment {
+            start: ts(s),
+            end: ts(e),
+            is_idle: true,
+            context: None,
+            category: ActivityCategory::Uncategorized,
+            buckets: Vec::new(),
+        };
+        let active_seg = |s: i64, e: i64, buckets: Vec<InputBucket>| ActivitySegment {
+            start: ts(s),
+            end: ts(e),
+            is_idle: false,
+            context: None,
+            category: ActivityCategory::DeepWork { project: None },
+            buckets,
+        };
+        let det = BucketCadenceDetector::default();
+
+        // 1. sustained_mouse_only_no_keyboard: 10 + 10 across a 30s Idle.
+        let mo_a: Vec<InputBucket> = (0..10)
+            .map(|i| InputBucket {
+                occurred_at: ts(10 + i * 10),
+                duration: Duration::from_secs(10),
+                keypress_count: 0,
+                mouse_click_count: 0,
+                mouse_move_count: 45,
+                kinematics: None,
+            })
+            .collect();
+        let mo_b: Vec<InputBucket> = (0..10)
+            .map(|i| InputBucket {
+                occurred_at: ts(140 + i * 10),
+                duration: Duration::from_secs(10),
+                keypress_count: 0,
+                mouse_click_count: 0,
+                mouse_move_count: 45,
+                kinematics: None,
+            })
+            .collect();
+        let mo_v = det
+            .evaluate(&[
+                active_seg(0, 100, mo_a),
+                idle_seg(100, 130),
+                active_seg(130, 230, mo_b),
+            ])
+            .expect("verdict must exist");
+        assert!(
+            !mo_v
+                .flags
+                .iter()
+                .any(|f| f.code == "sustained_mouse_only_no_keyboard")
+        );
+
+        // 2. uniform_synthetic_motion: 8 + 8 across a 10s Idle.
+        let um_a: Vec<InputBucket> = (0..8)
+            .map(|i| InputBucket {
+                occurred_at: ts(10 + i * 10),
+                duration: Duration::from_secs(10),
+                keypress_count: 0,
+                mouse_click_count: 0,
+                mouse_move_count: 40,
+                kinematics: None,
+            })
+            .collect();
+        let um_b: Vec<InputBucket> = (0..8)
+            .map(|i| InputBucket {
+                occurred_at: ts(100 + i * 10),
+                duration: Duration::from_secs(10),
+                keypress_count: 0,
+                mouse_click_count: 0,
+                mouse_move_count: 40,
+                kinematics: None,
+            })
+            .collect();
+        let um_v = det
+            .evaluate(&[
+                active_seg(0, 80, um_a),
+                idle_seg(80, 90),
+                active_seg(90, 170, um_b),
+            ])
+            .expect("verdict must exist");
+        assert!(
+            !um_v
+                .flags
+                .iter()
+                .any(|f| f.code == "uniform_synthetic_motion")
+        );
+
+        // 3. periodic_mouse_jiggler: 3 + 3 across a 60s Idle.
+        let j_a: Vec<InputBucket> = (0..3)
+            .map(|i| InputBucket {
+                occurred_at: ts(10 + i * 60),
+                duration: Duration::from_secs(10),
+                keypress_count: 0,
+                mouse_click_count: 0,
+                mouse_move_count: 4,
+                kinematics: None,
+            })
+            .collect();
+        let j_b: Vec<InputBucket> = (0..3)
+            .map(|i| InputBucket {
+                occurred_at: ts(190 + i * 60),
+                duration: Duration::from_secs(10),
+                keypress_count: 0,
+                mouse_click_count: 0,
+                mouse_move_count: 4,
+                kinematics: None,
+            })
+            .collect();
+        let j_v = det.evaluate(&[
+            active_seg(0, 130, j_a),
+            idle_seg(130, 180),
+            active_seg(180, 310, j_b),
+        ]);
+        assert!(
+            j_v.is_none()
+                || !j_v
+                    .unwrap()
+                    .flags
+                    .iter()
+                    .any(|f| f.code == "periodic_mouse_jiggler")
+        );
+
+        // 4. cyclic_replay_pattern: 12 + 12 across a 30s Idle.
+        let template = [
+            (42_u64, 0_u64, 10_u64),
+            (0, 2, 120),
+            (18, 1, 55),
+            (0, 0, 2),
+            (65, 0, 32),
+            (5, 3, 95),
+        ];
+        let cr_a: Vec<InputBucket> = (0..12)
+            .map(|i| {
+                let (k, c, m) = template[i % 6];
+                InputBucket {
+                    occurred_at: ts(10 + i as i64 * 10),
+                    duration: Duration::from_secs(10),
+                    keypress_count: k,
+                    mouse_click_count: c,
+                    mouse_move_count: m,
+                    kinematics: None,
+                }
+            })
+            .collect();
+        let cr_b: Vec<InputBucket> = (0..12)
+            .map(|i| {
+                let (k, c, m) = template[i % 6];
+                InputBucket {
+                    occurred_at: ts(160 + i as i64 * 10),
+                    duration: Duration::from_secs(10),
+                    keypress_count: k,
+                    mouse_click_count: c,
+                    mouse_move_count: m,
+                    kinematics: None,
+                }
+            })
+            .collect();
+        let cr_v = det
+            .evaluate(&[
+                active_seg(0, 120, cr_a),
+                idle_seg(120, 150),
+                active_seg(150, 270, cr_b),
+            ])
+            .expect("verdict must exist");
+        assert!(!cr_v.flags.iter().any(|f| f.code == "cyclic_replay_pattern"));
+    }
+
+    #[test]
+    fn returns_none_when_idle_splits_buckets_below_minimum_run() {
+        let mk = |t: i64| InputBucket {
+            occurred_at: ts(t),
+            duration: Duration::from_secs(10),
+            keypress_count: 15,
+            mouse_click_count: 1,
+            mouse_move_count: 20,
+            kinematics: None,
+        };
+        let segs = vec![
+            ActivitySegment {
+                start: ts(0),
+                end: ts(30),
+                is_idle: false,
+                context: None,
+                category: ActivityCategory::DeepWork { project: None },
+                buckets: vec![mk(10), mk(20), mk(30)],
+            },
+            ActivitySegment {
+                start: ts(30),
+                end: ts(60),
+                is_idle: true,
+                context: None,
+                category: ActivityCategory::Uncategorized,
+                buckets: Vec::new(),
+            },
+            ActivitySegment {
+                start: ts(60),
+                end: ts(90),
+                is_idle: false,
+                context: None,
+                category: ActivityCategory::DeepWork { project: None },
+                buckets: vec![mk(70), mk(80), mk(90)],
+            },
+        ];
+        assert!(BucketCadenceDetector::default().evaluate(&segs).is_none());
+    }
+
+    #[test]
+    fn cadence_flag_boundaries_match_unified_input_bucket_bounds() {
+        let det = BucketCadenceDetector::default();
+
+        // periodic_mouse_jiggler: occurred_at = 1010, 1070, ..., 1310 (dur=10s) -> [1000, 1310).
+        let j_buckets: Vec<InputBucket> = (0..6)
+            .map(|i| InputBucket {
+                occurred_at: ts(1010 + i * 60),
+                duration: Duration::from_secs(10),
+                keypress_count: 0,
+                mouse_click_count: 0,
+                mouse_move_count: 3,
+                kinematics: None,
+            })
+            .collect();
+        let j_v = det.evaluate(&[make_segment(j_buckets)]).unwrap();
+        let j_flag = j_v
+            .flags
+            .iter()
+            .find(|f| f.code == "periodic_mouse_jiggler")
+            .unwrap();
+        assert_eq!((j_flag.start, j_flag.end), (ts(1000), ts(1310)));
+
+        // uniform_synthetic_motion & sustained_mouse_only_no_keyboard:
+        // occurred_at = 1010..=1160 (16 buckets, dur=10s) -> [1000, 1160).
+        let u_buckets: Vec<InputBucket> = (0..16)
+            .map(|i| InputBucket {
+                occurred_at: ts(1010 + i * 10),
+                duration: Duration::from_secs(10),
+                keypress_count: 0,
+                mouse_click_count: 0,
+                mouse_move_count: 40,
+                kinematics: None,
+            })
+            .collect();
+        let u_v = det.evaluate(&[make_segment(u_buckets)]).unwrap();
+        let u_flag = u_v
+            .flags
+            .iter()
+            .find(|f| f.code == "uniform_synthetic_motion")
+            .unwrap();
+        assert_eq!((u_flag.start, u_flag.end), (ts(1000), ts(1160)));
+        let s_flag = u_v
+            .flags
+            .iter()
+            .find(|f| f.code == "sustained_mouse_only_no_keyboard")
+            .unwrap();
+        assert_eq!((s_flag.start, s_flag.end), (ts(1000), ts(1160)));
+
+        // cyclic_replay_pattern: 24 buckets, occurred_at = 1010..=1240 (dur=10s) -> [1000, 1240).
+        let template = [
+            (42_u64, 0_u64, 10_u64),
+            (0, 2, 120),
+            (18, 1, 55),
+            (0, 0, 2),
+            (65, 0, 32),
+            (5, 3, 95),
+        ];
+        let c_buckets: Vec<InputBucket> = (0..24)
+            .map(|i| {
+                let (k, c, m) = template[i % 6];
+                InputBucket {
+                    occurred_at: ts(1010 + i as i64 * 10),
+                    duration: Duration::from_secs(10),
+                    keypress_count: k,
+                    mouse_click_count: c,
+                    mouse_move_count: m,
+                    kinematics: None,
+                }
+            })
+            .collect();
+        let c_v = det.evaluate(&[make_segment(c_buckets)]).unwrap();
+        let c_flag = c_v
+            .flags
+            .iter()
+            .find(|f| f.code == "cyclic_replay_pattern")
+            .unwrap();
+        assert_eq!((c_flag.start, c_flag.end), (ts(1000), ts(1240)));
     }
 }

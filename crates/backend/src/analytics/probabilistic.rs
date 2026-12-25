@@ -1781,4 +1781,79 @@ mod tests {
         .expect("beta dist");
         assert_eq!(dist.sample_buckets, 12);
     }
+
+    #[test]
+    fn confidence_timeline_clips_straddling_buckets_and_evidence_to_range_bounds() {
+        let range_start = ts(100);
+        let range_end = ts(220);
+
+        let buckets = vec![
+            // Straddles range_start: [95, 105) -> clipped start 100.
+            InputBucket {
+                occurred_at: ts(105),
+                duration: Duration::from_secs(10),
+                keypress_count: 10,
+                mouse_click_count: 1,
+                mouse_move_count: 15,
+                kinematics: None,
+            },
+            // Closes exactly at range_end: [210, 220).
+            InputBucket {
+                occurred_at: ts(220),
+                duration: Duration::from_secs(10),
+                keypress_count: 10,
+                mouse_click_count: 1,
+                mouse_move_count: 15,
+                kinematics: None,
+            },
+        ];
+        let segs = vec![seg(
+            90,
+            230,
+            ActivityCategory::DeepWork { project: None },
+            buckets,
+        )];
+
+        let mk_iv = |s: i64, e: i64, code: &str, ev: f64| EvidenceInterval {
+            start: ts(s),
+            end: ts(e),
+            family: SignalFamily::from_flag_code(code),
+            evidence: ev,
+            flag: AnomalyFlag {
+                start: ts(s),
+                end: ts(e),
+                code: code.to_owned(),
+                description: code.to_owned(),
+            },
+        };
+        let iv_left = mk_iv(50, 130, "periodic_mouse_jiggler", 0.60);
+        let iv_right = mk_iv(190, 280, "periodic_tab_switching", 0.80);
+        let verdict = DetectorVerdict {
+            detector: "mixed".to_owned(),
+            human_confidence: 0.20,
+            flags: vec![iv_left.flag.clone(), iv_right.flag.clone()],
+            evidence_intervals: vec![iv_left, iv_right],
+        };
+
+        let tl = compute_confidence_timeline_with_config(
+            &segs,
+            &[verdict],
+            range_start,
+            range_end,
+            &ConfidenceConfig::default(),
+        );
+        assert!(!tl.is_empty());
+        for pt in &tl {
+            assert!(pt.start >= range_start, "pt.start < range_start: {pt:?}");
+            assert!(pt.end <= range_end, "pt.end > range_end: {pt:?}");
+            assert!(pt.start < pt.end, "empty window: {pt:?}");
+        }
+        let total_buckets: u32 = tl.iter().map(|p| p.bucket_count).sum();
+        assert_eq!(total_buckets, 2);
+        let tl_min = tl
+            .iter()
+            .map(|p| p.human_probability)
+            .fold(1.0_f64, f64::min);
+        assert!((tl_min - 0.20).abs() < 1e-12);
+    }
 }
