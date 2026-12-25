@@ -987,3 +987,68 @@ async fn postgres_user_actions_page_matches_unpaginated_and_fetch_stream_warmup(
         .count();
     assert_eq!(inputs_before_start, 0);
 }
+
+#[tokio::test]
+#[ignore = "requires an isolated TEST_DATABASE_URL"]
+async fn postgres_user_roles_and_online_users() {
+    use timetracker_backend::analytics::TelemetrySource;
+
+    let _guard = DB_TEST_LOCK.lock().await;
+    let pool = connect_and_init().await;
+    let users = PostgresUserRepository(pool.clone());
+    let alice = users.create_user("Role Alice").await.unwrap();
+    let bob = users.create_user("Role Bob").await.unwrap();
+    assert_eq!(alice.role, None);
+
+    let updated = users
+        .update_user_role(alice.id, Some("Backend"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.role.as_deref(), Some("Backend"));
+    assert_eq!(
+        users
+            .find_user(alice.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .role
+            .as_deref(),
+        Some("Backend")
+    );
+    let cleared = users
+        .update_user_role(alice.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cleared.role, None);
+
+    let dev = DeviceId(Uuid::new_v4());
+    sqlx::query("INSERT INTO devices (id, user_id, credential_hash) VALUES ($1, $2, $3)")
+        .bind(dev.0)
+        .bind(bob.id.0)
+        .bind(sample_hash('d'))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let now = OffsetDateTime::now_utc();
+    PostgresEventRepository(pool.clone())
+        .insert_batch(
+            bob.id,
+            &[Event {
+                id: EventId(Uuid::new_v4()),
+                device_id: dev,
+                occurred_at: now,
+                kind: EventKind::Heartbeat,
+            }],
+        )
+        .await
+        .unwrap();
+
+    let online = PostgresTelemetrySource::new(pool)
+        .online_users(now - time::Duration::seconds(90))
+        .await
+        .unwrap();
+    assert!(online.contains(&bob.id));
+    assert!(!online.contains(&alice.id));
+}

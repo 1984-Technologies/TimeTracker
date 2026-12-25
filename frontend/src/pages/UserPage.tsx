@@ -6,14 +6,31 @@ import {
 } from "lucide-react";
 import { lazy, Suspense, useMemo, useState, type FormEvent } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
-import { getDailyWork, getUserActions, getUserAnalytics, getUsers, setAppRule, setTabCorrection } from "../api";
+import {
+  getDailyWork,
+  getUserActions,
+  getUserAnalytics,
+  getUserRoleBenchmark,
+  getUsers,
+  setAppRule,
+  setTabCorrection,
+  updateUserRole,
+} from "../api";
 import { HEARTBEAT_TIMEOUT_MS, sortActionsNewestFirst } from "../analytics";
+import { readClassifierPreference, saveClassifierPreference } from "../classifierPreference";
 import { ActivityTimeline } from "../components/ActivityTimeline";
 import { AnalyticsConfidence, AnalyticsOverview, AnalyticsSummary } from "../components/AnalyticsOverview";
 import { DailyWorkChart } from "../components/DailyWorkChart";
 import { ErrorState, LoadingState } from "../components/Feedback";
+import { RoleBadge } from "../components/RoleBadge";
 import { SensorStatusGrid } from "../components/SensorStatusGrid";
 import { toDateTimeLocal } from "../lib";
+import {
+  parseRangeFromParams,
+  readDayBoundaryPreference,
+  saveDayBoundaryPreference,
+} from "../rangePreference";
+import { normalizeRoleKey } from "../roles";
 import type { ClassifierMode } from "../types";
 import { DEFAULT_DAY_BOUNDARY, recentWorkDays, workDayOnDate, type WorkDay } from "../workDays";
 
@@ -34,17 +51,33 @@ export function UserPage() {
   const { userId = "" } = useParams();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
-  const classifier: ClassifierMode = searchParams.get("classifier") === "rules" ? "rules" : "embeddings";
-  const requestedBoundary = searchParams.get("dayStart");
-  const boundary = requestedBoundary && /^([01]\d|2[0-3]):[0-5]\d$/.test(requestedBoundary)
-    ? requestedBoundary : DEFAULT_DAY_BOUNDARY;
+  const classifier: ClassifierMode = readClassifierPreference(searchParams);
+  const boundary = readDayBoundaryPreference(searchParams);
   const workDays = recentWorkDays(new Date(), boundary);
   const currentDay = workDays[workDays.length - 1];
-  const [draftRange, setDraftRange] = useState(() => dayRange(currentDay));
-  const [range, setRange] = useState(() => dayRange(currentDay));
-  const [dayFocus, setDayFocus] = useState<{ start: number; revision: number } | null>(() => ({
-    start: currentDay.start, revision: 1,
-  }));
+  const initialRange = (() => {
+    const parsed = parseRangeFromParams(searchParams);
+    if (parsed) {
+      const matchedDay = workDays.find(
+        (day) =>
+          Math.abs(day.start - parsed.startMs) < 60_000 &&
+          Math.abs(day.end - parsed.endMs) < 60_000,
+      );
+      return {
+        dayStart: matchedDay?.start ?? null,
+        range: {
+          start: toDateTimeLocal(new Date(parsed.startMs)),
+          end: toDateTimeLocal(new Date(parsed.endMs)),
+        },
+      };
+    }
+    return { dayStart: currentDay.start, range: dayRange(currentDay) };
+  })();
+  const [draftRange, setDraftRange] = useState(() => initialRange.range);
+  const [range, setRange] = useState(() => initialRange.range);
+  const [dayFocus, setDayFocus] = useState<{ start: number; revision: number } | null>(() =>
+    initialRange.dayStart !== null ? { start: initialRange.dayStart, revision: 1 } : null,
+  );
   const dayBoundaries = [...workDays.map((day) => day.start), currentDay.end];
   const [excludedDevices, setExcludedDevices] = useState<Set<string>>(() => new Set());
   const appliedRange = useMemo(
@@ -100,6 +133,23 @@ export function UserPage() {
   });
 
   const user = users.data?.find((candidate) => candidate.id === userId);
+  const roleSuggestions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const candidate of users.data ?? []) {
+      const trimmed = candidate.role?.trim();
+      if (trimmed) {
+        const key = normalizeRoleKey(trimmed);
+        if (!map.has(key)) map.set(key, trimmed);
+      }
+    }
+    return [...map.values()].sort((a, b) => a.localeCompare(b));
+  }, [users.data]);
+
+  const roleBenchmark = useQuery({
+    queryKey: ["role-benchmark", userId, appliedRange.start, appliedRange.end, classifier],
+    queryFn: ({ signal }) => getUserRoleBenchmark(userId, appliedRange, classifier, signal),
+    enabled: Boolean(userId && user?.role),
+  });
   const orderedActions = useMemo(
     () => sortActionsNewestFirst(actions.data ?? []),
     [actions.data],
@@ -112,10 +162,29 @@ export function UserPage() {
     () => orderedActions.filter((action) => !excludedDevices.has(action.device_id)),
     [orderedActions, excludedDevices],
   );
+  function syncRangeUrl(nextRange: { start: string; end: string }) {
+    const startMs = Date.parse(nextRange.start);
+    const endMs = Date.parse(nextRange.end);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs > endMs) return;
+    setSearchParams(
+      (previous) => {
+        const next = new URLSearchParams(previous);
+        next.set("start", new Date(startMs).toISOString());
+        next.set("end", new Date(endMs).toISOString());
+        return next;
+      },
+      { replace: true },
+    );
+  }
+
   function applyRange(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const startMs = Date.parse(draftRange.start);
+    const endMs = Date.parse(draftRange.end);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs > endMs) return;
     setDayFocus(null);
     setRange(draftRange);
+    syncRangeUrl(draftRange);
   }
 
   function jumpToNow() {
@@ -127,6 +196,7 @@ export function UserPage() {
     };
     setDraftRange(next);
     setRange(next);
+    syncRangeUrl(next);
   }
 
   function focusDay(day: WorkDay) {
@@ -134,6 +204,7 @@ export function UserPage() {
     setDayFocus((current) => ({ start: day.start, revision: (current?.revision ?? 0) + 1 }));
     setDraftRange(next);
     setRange(next);
+    syncRangeUrl(next);
   }
 
   return (
@@ -150,9 +221,26 @@ export function UserPage() {
         <div className="w-full">
           <div>
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-              <h1 className="text-3xl font-semibold tracking-[-0.04em] sm:text-4xl">
-                {users.isPending ? "Loading user…" : user?.name ?? "Unknown user"}
-              </h1>
+              <div className="flex flex-wrap items-center gap-3">
+                <h1 className="text-3xl font-semibold tracking-[-0.04em] sm:text-4xl">
+                  {users.isPending ? "Loading user…" : user?.name ?? "Unknown user"}
+                </h1>
+                {user && (
+                  <RoleBadge
+                    role={user.role}
+                    suggestions={roleSuggestions}
+                    editable
+                    onSave={async (nextRole) => {
+                      await updateUserRole(userId, nextRole);
+                      await Promise.all([
+                        queryClient.invalidateQueries({ queryKey: ["users"] }),
+                        queryClient.invalidateQueries({ queryKey: ["team-overview"] }),
+                        queryClient.invalidateQueries({ queryKey: ["role-benchmark"] }),
+                      ]);
+                    }}
+                  />
+                )}
+              </div>
               {analytics.isSuccess && <AnalyticsConfidence report={analytics.data} />}
             </div>
             <p className="mt-2 font-mono text-xs text-slate-400">{userId}</p>
@@ -231,7 +319,7 @@ export function UserPage() {
             </button>
             <button
               type="submit"
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-ink px-4 py-2.5 text-sm font-medium text-white transition hover:bg-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-heading px-4 py-2.5 text-sm font-medium text-white transition hover:bg-[#103653] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
             >
               <CalendarRange className="size-4" aria-hidden="true" />
               Apply
@@ -240,22 +328,38 @@ export function UserPage() {
         </form>
       </div>
 
-      {analytics.isSuccess && <AnalyticsSummary report={analytics.data} />}
+      {analytics.isSuccess && (
+        <AnalyticsSummary
+          report={analytics.data}
+          roleBenchmark={roleBenchmark.data?.benchmark ?? null}
+        />
+      )}
 
       <DailyWorkChart
         days={workDays.map((day, index) => ({ ...day, workMs: history.data?.[index] ?? 0 }))}
         boundary={boundary}
         onBoundaryChange={(value) => {
-          if (dayFocus?.start === currentDay.start) {
-            const days = recentWorkDays(new Date(), value);
-            focusDay(days[days.length - 1]);
-          } else if (dayFocus) {
-            focusDay(workDayOnDate(new Date(dayFocus.start), value));
+          saveDayBoundaryPreference(value);
+          const selectedDay = dayFocus?.start === currentDay.start
+            ? recentWorkDays(new Date(), value).at(-1)
+            : dayFocus && workDayOnDate(new Date(dayFocus.start), value);
+          const nextRange = selectedDay ? dayRange(selectedDay) : null;
+
+          if (selectedDay && nextRange) {
+            const start = selectedDay.start;
+            setDayFocus((current) => ({ start, revision: (current?.revision ?? 0) + 1 }));
+            setDraftRange(nextRange);
+            setRange(nextRange);
           }
+
           setSearchParams((previous) => {
             const next = new URLSearchParams(previous);
             if (value === DEFAULT_DAY_BOUNDARY) next.delete("dayStart");
             else next.set("dayStart", value);
+            if (nextRange) {
+              next.set("start", new Date(nextRange.start).toISOString());
+              next.set("end", new Date(nextRange.end).toISOString());
+            }
             return next;
           }, { replace: true });
         }}
@@ -279,7 +383,9 @@ export function UserPage() {
             Activity classifier
             <select value={classifier} className="rounded-md border border-slate-300 bg-white px-2 py-1"
               onChange={(event) => {
-                const value = event.currentTarget.value;
+                const value: ClassifierMode =
+                  event.currentTarget.value === "rules" ? "rules" : "embeddings";
+                saveClassifierPreference(value);
                 setSearchParams((previous) => {
                   const next = new URLSearchParams(previous);
                   if (value === "rules") next.set("classifier", "rules");

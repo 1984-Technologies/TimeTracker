@@ -12,12 +12,14 @@ import { AuthenticityCharts, ProjectTaskCharts } from "./AnalyticsCharts";
 import { InfoTooltip } from "./InfoTooltip";
 import { activityCategories } from "../analytics";
 import { formatDateTime, formatDetailedDuration } from "../lib";
+import { formatRelativeDelta, formatShareDeltaPp } from "../roles";
 import type {
     AnalyticsReport,
     ConfidenceTimelinePoint,
     DetectorVerdict,
     HumanConfidenceDistribution,
     KinematicDistributions,
+    RoleBenchmark,
     TabLabel,
 } from "../types";
 
@@ -161,7 +163,10 @@ export function AnalyticsConfidence({ report }: AnalyticsOverviewProps) {
     );
 }
 
-export function AnalyticsSummary({ report }: AnalyticsOverviewProps) {
+export function AnalyticsSummary({
+    report,
+    roleBenchmark,
+}: AnalyticsOverviewProps & { roleBenchmark?: RoleBenchmark | null }) {
     const deepWorkShare =
         report.active_work_ms > 0
             ? Math.round((report.deep_work_ms / report.active_work_ms) * 100)
@@ -169,7 +174,27 @@ export function AnalyticsSummary({ report }: AnalyticsOverviewProps) {
 
     const activeHours = report.active_work_ms / 3_600_000;
     const switchesPerHour =
-        activeHours >= 0.05 ? Math.round(report.context_switches / activeHours) : null;
+        activeHours >= 0.05 ? report.context_switches / activeHours : null;
+    const roundedSwitchesPerHour = switchesPerHour !== null ? Math.round(switchesPerHour) : null;
+    const showBenchmark = Boolean(roleBenchmark && roleBenchmark.active_member_count >= 2);
+    const workShareDelta =
+        showBenchmark && roleBenchmark && report.active_work_ms > 0
+            ? formatShareDeltaPp(
+                  report.deep_work_ms / report.active_work_ms,
+                  roleBenchmark.median_deep_work_share,
+              )
+            : null;
+    const activeDelta =
+        showBenchmark && roleBenchmark && report.active_work_ms > 0
+            ? formatRelativeDelta(report.active_work_ms, roleBenchmark.median_active_work_ms)
+            : null;
+    const streakDelta =
+        showBenchmark && roleBenchmark && report.median_focus_streak_ms > 0
+            ? formatRelativeDelta(
+                  report.median_focus_streak_ms,
+                  roleBenchmark.median_focus_streak_ms,
+              )
+            : null;
 
     const durations: Record<TabLabel, number> = {
         deep_work: report.deep_work_ms,
@@ -200,6 +225,18 @@ export function AnalyticsSummary({ report }: AnalyticsOverviewProps) {
                     <p className="mt-1 text-xs text-slate-400">
                         {deepWorkShare}% of active time
                     </p>
+                    {showBenchmark && roleBenchmark && (
+                        <p className="mt-1 flex items-center gap-1 text-[11px] text-slate-500">
+                            <span>
+                                {roleBenchmark.role} median: {Math.round(roleBenchmark.median_deep_work_share * 100)}%
+                                {workShareDelta && ` (${workShareDelta})`}
+                            </span>
+                            <InfoTooltip
+                                title={`${roleBenchmark.role} median`}
+                                text={`Compared against ${roleBenchmark.active_member_count} active members with the ${roleBenchmark.role} role over the exact same date range.`}
+                            />
+                        </p>
+                    )}
                 </div>
 
                 <div className="min-w-0 border-b border-slate-200 py-3 last:border-b-0 lg:border-b-0">
@@ -213,6 +250,12 @@ export function AnalyticsSummary({ report }: AnalyticsOverviewProps) {
                     <p className="mt-1 text-xs text-slate-400">
                         {formatDetailedDuration(report.idle_time_ms)} idle, {formatDetailedDuration(report.total_tracked_ms)} tracked
                     </p>
+                    {showBenchmark && roleBenchmark && (
+                        <p className="mt-1 text-[11px] text-slate-500">
+                            {roleBenchmark.role} median: {formatDetailedDuration(roleBenchmark.median_active_work_ms)}
+                            {activeDelta && ` (${activeDelta})`}
+                        </p>
+                    )}
                 </div>
 
                 <div className="min-w-0 border-b border-slate-200 py-3 last:border-b-0 sm:border-b-0">
@@ -232,6 +275,12 @@ export function AnalyticsSummary({ report }: AnalyticsOverviewProps) {
                     <p className="mt-1 text-xs text-slate-400">
                         Longest work streak {formatDetailedDuration(report.longest_deep_work_streak_ms)}
                     </p>
+                    {showBenchmark && roleBenchmark && (
+                        <p className="mt-1 text-[11px] text-slate-500">
+                            {roleBenchmark.role} median: {formatDetailedDuration(roleBenchmark.median_focus_streak_ms)}
+                            {streakDelta && ` (${streakDelta})`}
+                        </p>
+                    )}
                 </div>
 
                 <div className="min-w-0 border-b border-slate-200 py-3 last:border-b-0 lg:border-b-0">
@@ -249,10 +298,15 @@ export function AnalyticsSummary({ report }: AnalyticsOverviewProps) {
                         {report.context_switches}
                     </p>
                     <p className="mt-1 text-xs text-slate-400">
-                        {switchesPerHour !== null
-                            ? `~${switchesPerHour} per active hour`
+                        {roundedSwitchesPerHour !== null
+                            ? `~${roundedSwitchesPerHour} per active hour`
                             : "From work or communication"}
                     </p>
+                    {showBenchmark && roleBenchmark && roleBenchmark.median_switches_per_hour !== null && (
+                        <p className="mt-1 text-[11px] text-slate-500">
+                            {roleBenchmark.role} median: ~{Math.round(roleBenchmark.median_switches_per_hour)}/h
+                        </p>
+                    )}
                 </div>
             </div>
 

@@ -46,6 +46,8 @@ impl HttpDashboardServer {
     fn private_router(&self) -> Router {
         Router::new()
             .route("/users", get(list_users))
+            .route("/users/{id}/role", patch(update_user_role))
+            .route("/users/{id}/role-benchmark", get(user_role_benchmark))
             .route("/users/{id}/actions", get(user_actions))
             .route("/users/{id}/analytics", get(user_analytics))
             .route("/users/{id}/daily-work", get(user_daily_work))
@@ -54,6 +56,7 @@ impl HttpDashboardServer {
                 patch(set_tab_correction),
             )
             .route("/users/{id}/analytics/app-rule", patch(set_app_rule))
+            .route("/api/team/overview", get(team_overview))
             .with_state(self.dashboard.clone())
     }
     pub fn router(&self) -> Router {
@@ -281,6 +284,18 @@ async fn user_actions(
     }))
 }
 
+fn parse_boundaries(raw: &str) -> Result<Vec<OffsetDateTime>, ApiError> {
+    raw.split(',')
+        .map(|part| {
+            let millis = part
+                .parse::<i64>()
+                .map_err(|_| ApiError::BadRequest("invalid boundary timestamp".into()))?;
+            OffsetDateTime::from_unix_timestamp_nanos(i128::from(millis) * 1_000_000)
+                .map_err(|_| ApiError::BadRequest("invalid boundary timestamp".into()))
+        })
+        .collect()
+}
+
 #[derive(Debug, Deserialize)]
 struct DailyWorkQuery {
     /// Comma-separated UTC Unix timestamps in milliseconds, including both endpoints.
@@ -294,17 +309,7 @@ async fn user_daily_work(
     Path(user_id): Path<UserId>,
     Query(query): Query<DailyWorkQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let boundaries = query
-        .boundaries
-        .split(',')
-        .map(|part| {
-            let millis = part
-                .parse::<i64>()
-                .map_err(|_| ApiError::BadRequest("invalid boundary timestamp".into()))?;
-            OffsetDateTime::from_unix_timestamp_nanos(i128::from(millis) * 1_000_000)
-                .map_err(|_| ApiError::BadRequest("invalid boundary timestamp".into()))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let boundaries = parse_boundaries(&query.boundaries)?;
     let mut excluded = HashSet::new();
     if let Some(raw) = query.exclude_device_ids.as_deref() {
         for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
@@ -322,6 +327,78 @@ async fn user_daily_work(
         )
         .await?;
     Ok(Json(totals))
+}
+
+#[derive(Debug, Deserialize)]
+struct UpdateRoleRequest {
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    role: Option<String>,
+}
+
+async fn update_user_role(
+    State(dashboard): State<Arc<DashboardService>>,
+    Path(user_id): Path<UserId>,
+    Json(request): Json<UpdateRoleRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let user = dashboard
+        .update_user_role(user_id, request.role.as_deref())
+        .await?;
+    Ok(Json(user))
+}
+
+#[derive(Debug, Deserialize)]
+struct TeamOverviewQuery {
+    #[serde(default)]
+    classifier: ClassifierMode,
+    #[serde(with = "time::serde::rfc3339")]
+    start: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    end: OffsetDateTime,
+    #[serde(default)]
+    boundaries: Option<String>,
+}
+
+async fn team_overview(
+    State(dashboard): State<Arc<DashboardService>>,
+    Query(query): Query<TeamOverviewQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let range = TimeRange {
+        start: query.start,
+        end: query.end,
+    };
+    let boundaries = match query.boundaries.as_deref().map(str::trim) {
+        Some(raw) if !raw.is_empty() => Some(parse_boundaries(raw)?),
+        _ => None,
+    };
+    let report = dashboard
+        .team_overview(range, boundaries.as_deref(), query.classifier)
+        .await?;
+    Ok(Json(report))
+}
+
+#[derive(Debug, Deserialize)]
+struct RoleBenchmarkQuery {
+    #[serde(default)]
+    classifier: ClassifierMode,
+    #[serde(with = "time::serde::rfc3339")]
+    start: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    end: OffsetDateTime,
+}
+
+async fn user_role_benchmark(
+    State(dashboard): State<Arc<DashboardService>>,
+    Path(user_id): Path<UserId>,
+    Query(query): Query<RoleBenchmarkQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    let range = TimeRange {
+        start: query.start,
+        end: query.end,
+    };
+    let benchmark = dashboard
+        .user_role_benchmark(user_id, range, query.classifier)
+        .await?;
+    Ok(Json(benchmark))
 }
 
 #[derive(Debug, Deserialize)]
@@ -448,6 +525,7 @@ mod tests {
             Ok(vec![UserSummary {
                 id: UserId(Uuid::new_v4()),
                 name: "Test User".to_string(),
+                role: None,
             }])
         }
 
@@ -745,5 +823,140 @@ mod tests {
             .unwrap();
 
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    struct InMemoryUserRepo(std::sync::Mutex<Vec<UserSummary>>);
+
+    #[async_trait::async_trait]
+    impl UserRepository for InMemoryUserRepo {
+        async fn create_user(&self, name: &str) -> Result<UserSummary, BackendError> {
+            let user = UserSummary {
+                id: UserId(Uuid::new_v4()),
+                name: name.to_owned(),
+                role: None,
+            };
+            self.0.lock().unwrap().push(user.clone());
+            Ok(user)
+        }
+
+        async fn list_users(&self) -> Result<Vec<UserSummary>, BackendError> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+
+        async fn find_user(&self, user_id: UserId) -> Result<Option<UserSummary>, BackendError> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|u| u.id == user_id)
+                .cloned())
+        }
+
+        async fn update_user_role(
+            &self,
+            user_id: UserId,
+            role: Option<&str>,
+        ) -> Result<Option<UserSummary>, BackendError> {
+            let mut guard = self.0.lock().unwrap();
+            let Some(user) = guard.iter_mut().find(|u| u.id == user_id) else {
+                return Ok(None);
+            };
+            user.role = role.map(str::to_owned);
+            Ok(Some(user.clone()))
+        }
+    }
+
+    #[tokio::test]
+    async fn role_update_team_overview_and_role_benchmark_endpoints() {
+        let user_id = UserId(Uuid::new_v4());
+        let repo = Arc::new(InMemoryUserRepo(std::sync::Mutex::new(vec![UserSummary {
+            id: user_id,
+            name: "Alice".to_owned(),
+            role: None,
+        }])));
+        let analytics = Arc::new(crate::analytics::AnalyticsEngine::with_defaults(Arc::new(
+            MockTelemetrySource,
+        )));
+        let dashboard = Arc::new(
+            DashboardService::new(repo, Arc::new(MockActionRepo)).with_analytics(analytics),
+        );
+
+        let app = HttpDashboardServer::new(dashboard.clone()).private_router();
+        let patch_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/users/{}/role", user_id.0))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"role":"  Backend  "}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(patch_resp.status(), StatusCode::OK);
+        let updated: UserSummary = serde_json::from_slice(
+            &axum::body::to_bytes(patch_resp.into_body(), 4096)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(updated.role.as_deref(), Some("Backend"));
+
+        let start = OffsetDateTime::from_unix_timestamp(0)
+            .unwrap()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap();
+        let end = OffsetDateTime::from_unix_timestamp(1000)
+            .unwrap()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap();
+
+        let overview_app = HttpDashboardServer::new(dashboard.clone()).private_router();
+        let overview_resp = overview_app
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/team/overview?start={start}&end={end}&boundaries=0,500000,1000000&classifier=rules"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(overview_resp.status(), StatusCode::OK);
+        let report: crate::dashboard::TeamOverviewReport = serde_json::from_slice(
+            &axum::body::to_bytes(overview_resp.into_body(), 16_384)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(report.members.len(), 1);
+        assert_eq!(report.members[0].role.as_deref(), Some("Backend"));
+        assert_eq!(report.roles.len(), 1);
+        assert_eq!(report.members[0].daily_work_ms.len(), 2);
+
+        let bench_app = HttpDashboardServer::new(dashboard).private_router();
+        let bench_resp = bench_app
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/users/{}/role-benchmark?start={start}&end={end}&classifier=rules",
+                        user_id.0
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bench_resp.status(), StatusCode::OK);
+        let bench: crate::dashboard::UserRoleBenchmark = serde_json::from_slice(
+            &axum::body::to_bytes(bench_resp.into_body(), 4096)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(bench.role.as_deref(), Some("Backend"));
+        assert!(bench.benchmark.is_none());
     }
 }
