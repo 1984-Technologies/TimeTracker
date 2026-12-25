@@ -2,10 +2,13 @@ use std::collections::{BTreeSet, HashMap};
 
 use time::{Duration, OffsetDateTime};
 
-use super::model::{
-    ActivityCategory, ActivitySegment, AnomalyFlag, ConfidenceTimelinePoint, DetectorVerdict,
-    DistributionPoint, HumanConfidenceDistribution, InputBucket, KinematicDistributionBucket,
-    KinematicDistributions, KinematicFeatures, ProjectTimeDistribution, TaskTimeDistribution,
+use super::{
+    detectors::evidence::{self, ConfidenceConfig},
+    model::{
+        ActivityCategory, ActivitySegment, ConfidenceTimelinePoint, DetectorVerdict,
+        DistributionPoint, HumanConfidenceDistribution, InputBucket, KinematicDistributionBucket,
+        KinematicDistributions, KinematicFeatures, ProjectTimeDistribution, TaskTimeDistribution,
+    },
 };
 
 const ANCHOR_DECAY_SECONDS: f64 = 180.0;
@@ -626,7 +629,11 @@ fn normal_cdf(z: f64) -> f64 {
     0.5 * (1.0 + erf_approx(z / std::f64::consts::SQRT_2))
 }
 
-/// Строит временной ряд вероятности P(human | t) по окнам (60с / 300с / 900с).
+/// Строит временной ряд вероятности P(human | t) по окнам (60с / 300с / 900с)
+/// напрямую из sweep-line [`evidence::evaluate_elementary_evidence`].
+///
+/// Гарантирует согласованность с итоговой оценкой (`min_W H_chart(W) == overall_confidence`),
+/// включая случаи браузерной телеметрии без `InputBucket`.
 pub fn compute_confidence_timeline(
     segments: &[ActivitySegment],
     verdicts: &[DetectorVerdict],
@@ -642,14 +649,42 @@ pub fn compute_confidence_timeline(
         .filter(|seg| !seg.is_idle)
         .flat_map(|seg| seg.buckets.iter().map(|b| b.occurred_at))
         .collect();
+    bucket_times.sort_unstable();
 
-    if bucket_times.is_empty() {
+    let intervals = evidence::collect_verdict_evidence(verdicts);
+    let elementary: Vec<evidence::ElementaryEvidence> =
+        evidence::evaluate_elementary_evidence(&intervals, &ConfidenceConfig::default())
+            .into_iter()
+            .filter_map(|mut e| {
+                if e.end <= range_start || e.start >= range_end {
+                    return None;
+                }
+                if e.start < range_start {
+                    e.start = range_start;
+                }
+                if e.end > range_end {
+                    e.end = range_end;
+                }
+                (e.end > e.start).then_some(e)
+            })
+            .collect();
+
+    if bucket_times.is_empty() && elementary.is_empty() {
         return Vec::new();
     }
 
-    bucket_times.sort_unstable();
-    let first_ts = bucket_times[0];
-    let last_ts = *bucket_times.last().unwrap();
+    let first_ts = match (bucket_times.first(), elementary.first()) {
+        (Some(&b), Some(e)) => b.min(e.start),
+        (Some(&b), None) => b,
+        (None, Some(e)) => e.start,
+        (None, None) => return Vec::new(),
+    };
+    let last_ts = match (bucket_times.last(), elementary.last()) {
+        (Some(&b), Some(e)) => b.max(e.end),
+        (Some(&b), None) => b,
+        (None, Some(e)) => e.end,
+        (None, None) => return Vec::new(),
+    };
 
     let span_secs = (last_ts - first_ts).whole_seconds().max(0);
     let step_secs = if span_secs <= 3_600 {
@@ -666,7 +701,6 @@ pub fn compute_confidence_timeline(
         .unwrap_or(range_start)
         .max(range_start);
 
-    let all_flags: Vec<&AnomalyFlag> = verdicts.iter().flat_map(|v| v.flags.iter()).collect();
     let mut timeline = Vec::new();
     let mut win_start = aligned_start;
     let mut idx = bucket_times.partition_point(|&t| t < aligned_start);
@@ -683,26 +717,24 @@ pub fn compute_confidence_timeline(
         }
         let bucket_count = idx - start_idx;
 
-        if bucket_count > 0 {
-            let mut codes = BTreeSet::new();
-            for flag in &all_flags {
-                let overlaps = (flag.start < win_end && flag.end > win_start)
-                    || (flag.start == flag.end && flag.start >= win_start && flag.start < win_end);
-                if overlaps {
-                    codes.insert(flag.code.clone());
+        let mut max_evidence = 0.0_f64;
+        let mut codes = BTreeSet::new();
+        let mut has_elementary = false;
+        for elem in &elementary {
+            if elem.start < win_end && elem.end > win_start {
+                has_elementary = true;
+                if elem.evidence > max_evidence {
+                    max_evidence = elem.evidence;
+                }
+                for code in &elem.flag_codes {
+                    codes.insert(code.clone());
                 }
             }
+        }
 
+        if bucket_count > 0 || has_elementary {
             let flag_codes: Vec<String> = codes.into_iter().collect();
-            let human_probability = if flag_codes.is_empty() {
-                1.0
-            } else if flag_codes.len() >= 2 {
-                0.0
-            } else if is_hard_bot_flag(&flag_codes[0]) {
-                0.05
-            } else {
-                0.20
-            };
+            let human_probability = (1.0 - max_evidence).clamp(0.0, 1.0);
 
             timeline.push(ConfidenceTimelinePoint {
                 start: win_start,
@@ -719,31 +751,64 @@ pub fn compute_confidence_timeline(
     timeline
 }
 
-fn is_hard_bot_flag(code: &str) -> bool {
-    matches!(
-        code,
-        "periodic_mouse_jiggler"
-            | "replay_zero_tp_variance"
-            | "unnaturally_straight_trajectories"
-            | "robotic_pre_click_hover"
-            | "periodic_tab_switching"
-            | "sustained_mouse_only_no_keyboard"
-            | "cyclic_replay_pattern"
-            | "parametric_zero_click_wandering"
-    )
-}
-
 /// Строит апостериорное Beta(alpha, beta)-распределение уверенности, что активность принадлежит человеку.
+///
+/// Тонкая обёртка для совместимости; при наличии вердиктов используйте
+/// [`compute_human_confidence_distribution_with_verdicts`].
 pub fn compute_human_confidence_distribution(
     segments: &[ActivitySegment],
     overall_confidence: Option<f64>,
 ) -> Option<HumanConfidenceDistribution> {
+    compute_human_confidence_distribution_with_verdicts(segments, &[], overall_confidence)
+}
+
+/// Строит апостериорное Beta(alpha, beta)-распределение уверенности.
+///
+/// **Предварительная некалиброванная эвристика**: при наличии подозрительных эпизодов
+/// эффективный размер выборки `n_eff` определяется числом бакетов внутри наиболее
+/// убедительного эпизода (при равенстве максимумов выбирается эпизод с наибольшим
+/// эффективным числом бакетов; при отсутствии бакетов внутри эпизода используется оценка
+/// `ceil(duration_sec / 10)`). Это предотвращает искусственное сужение интервала
+/// при добавлении часов обычной работы вокруг единственного подозрительного эпизода.
+pub fn compute_human_confidence_distribution_with_verdicts(
+    segments: &[ActivitySegment],
+    verdicts: &[DetectorVerdict],
+    overall_confidence: Option<f64>,
+) -> Option<HumanConfidenceDistribution> {
     let conf = overall_confidence?.clamp(0.0, 1.0);
-    let sample_buckets: usize = segments
+    let active_buckets: Vec<&InputBucket> = segments
         .iter()
         .filter(|seg| !seg.is_idle)
-        .map(|seg| seg.buckets.len())
-        .sum();
+        .flat_map(|seg| seg.buckets.iter())
+        .collect();
+
+    let intervals = evidence::collect_verdict_evidence(verdicts);
+    let elementary =
+        evidence::evaluate_elementary_evidence(&intervals, &ConfidenceConfig::default());
+
+    let sample_buckets: usize = if elementary.is_empty() {
+        if active_buckets.is_empty() {
+            return None;
+        }
+        active_buckets.len()
+    } else {
+        let peaks = evidence::peak_episode_bounds(&intervals, &elementary);
+        peaks
+            .into_iter()
+            .map(|(p_start, p_end)| {
+                let count = active_buckets
+                    .iter()
+                    .filter(|b| b.occurred_at >= p_start && b.occurred_at < p_end)
+                    .count();
+                if count > 0 {
+                    count
+                } else {
+                    ((p_end - p_start).as_seconds_f64() / 10.0).ceil().max(1.0) as usize
+                }
+            })
+            .max()
+            .unwrap_or(0)
+    };
 
     if sample_buckets == 0 {
         return None;
@@ -992,7 +1057,10 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::analytics::model::WorkContext;
+    use crate::analytics::{
+        detectors::evidence::{EvidenceInterval, SignalFamily},
+        model::{AnomalyFlag, WorkContext},
+    };
 
     fn ts(sec: i64) -> OffsetDateTime {
         OffsetDateTime::from_unix_timestamp(sec).unwrap()
@@ -1116,6 +1184,7 @@ mod tests {
                     description: "bot".to_owned(),
                 },
             ],
+            evidence_intervals: Vec::new(),
         }];
 
         let timeline = compute_confidence_timeline(&segments, &verdicts, ts(0), ts(120));
@@ -1459,5 +1528,126 @@ mod tests {
             .find(|d| d.task == "Alpha: lib.rs")
             .unwrap();
         assert!(alpha_task.expected_duration_ms > alpha_task.direct_duration_ms);
+    }
+
+    #[test]
+    fn beta_n_eff_stays_invariant_when_adding_clean_work_and_breaks_equal_max_ties() {
+        let mk_buckets = |start_sec: i64, count: i64| -> Vec<InputBucket> {
+            (0..count)
+                .map(|i| InputBucket {
+                    occurred_at: ts(start_sec + i * 10),
+                    duration: Duration::from_secs(10),
+                    keypress_count: 15,
+                    mouse_click_count: 1,
+                    mouse_move_count: 20,
+                    kinematics: None,
+                })
+                .collect()
+        };
+
+        let make_iv = |s: i64, e: i64, code: &str, ev: f64| EvidenceInterval {
+            start: ts(s),
+            end: ts(e),
+            family: SignalFamily::from_flag_code(code),
+            evidence: ev,
+            flag: AnomalyFlag {
+                start: ts(s),
+                end: ts(e),
+                code: code.to_owned(),
+                description: code.to_owned(),
+            },
+        };
+
+        // Isolated 5-min (30 bucket) bot episode.
+        let bot_iv = make_iv(10_000, 10_300, "periodic_tab_switching", 0.90);
+        let verdict = DetectorVerdict {
+            detector: "browser".to_owned(),
+            human_confidence: 0.10,
+            flags: vec![bot_iv.flag.clone()],
+            evidence_intervals: vec![bot_iv],
+        };
+
+        let short_segs = vec![seg(
+            10_000,
+            10_300,
+            ActivityCategory::DeepWork { project: None },
+            mk_buckets(10_000, 30),
+        )];
+        let short_dist = compute_human_confidence_distribution_with_verdicts(
+            &short_segs,
+            std::slice::from_ref(&verdict),
+            Some(0.10),
+        )
+        .expect("short beta");
+
+        // Append 8 hours of clean human activity before and after the same episode.
+        let mut long_buckets = mk_buckets(0, 1_000);
+        long_buckets.extend(mk_buckets(10_000, 30));
+        long_buckets.extend(mk_buckets(15_000, 1_000));
+        let long_segs = vec![seg(
+            0,
+            25_000,
+            ActivityCategory::DeepWork { project: None },
+            long_buckets,
+        )];
+        let long_dist =
+            compute_human_confidence_distribution_with_verdicts(&long_segs, &[verdict], Some(0.10))
+                .expect("long beta");
+
+        assert_eq!(short_dist.sample_buckets, 30);
+        assert_eq!(long_dist.sample_buckets, 30);
+        assert!((short_dist.alpha - long_dist.alpha).abs() < 1e-12);
+        assert!((short_dist.beta - long_dist.beta).abs() < 1e-12);
+
+        // Equal-maximum tie: pick the peak episode with the largest effective bucket count.
+        let peak_small = make_iv(100, 200, "periodic_mouse_jiggler", 0.85);
+        let peak_large = make_iv(1_000, 1_500, "periodic_tab_switching", 0.85);
+        let tie_verdict = DetectorVerdict {
+            detector: "mixed".to_owned(),
+            human_confidence: 0.15,
+            flags: vec![peak_small.flag.clone(), peak_large.flag.clone()],
+            evidence_intervals: vec![peak_small, peak_large],
+        };
+        let mut tie_buckets = mk_buckets(100, 10);
+        tie_buckets.extend(mk_buckets(1_000, 50));
+        let tie_segs = vec![seg(
+            0,
+            2_000,
+            ActivityCategory::DeepWork { project: None },
+            tie_buckets,
+        )];
+        let tie_dist = compute_human_confidence_distribution_with_verdicts(
+            &tie_segs,
+            &[tie_verdict],
+            Some(0.15),
+        )
+        .expect("tie beta");
+        assert_eq!(tie_dist.sample_buckets, 50);
+    }
+
+    #[test]
+    fn browser_only_evidence_without_buckets_preserves_chart_consistency() {
+        let iv = EvidenceInterval {
+            start: ts(120),
+            end: ts(180),
+            family: SignalFamily::Navigation,
+            evidence: 0.72,
+            flag: AnomalyFlag {
+                start: ts(120),
+                end: ts(180),
+                code: "periodic_tab_switching".to_owned(),
+                description: "fast switch".to_owned(),
+            },
+        };
+        let verdict = DetectorVerdict {
+            detector: "browser_behavior_detector".to_owned(),
+            human_confidence: 0.28,
+            flags: vec![iv.flag.clone()],
+            evidence_intervals: vec![iv],
+        };
+        let tl = compute_confidence_timeline(&[], &[verdict], ts(0), ts(300));
+        assert_eq!(tl.len(), 1);
+        assert_eq!(tl[0].bucket_count, 0);
+        assert!((tl[0].human_probability - 0.28).abs() < 1e-12);
     }
 }

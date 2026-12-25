@@ -139,6 +139,8 @@ pub struct DetectorVerdict {
     /// Оценка естественности поведения: 0.0 (бот/имитация) .. 1.0 (живой человек).
     pub human_confidence: f64,
     pub flags: Vec<AnomalyFlag>,
+    #[serde(skip)]
+    pub evidence_intervals: Vec<super::detectors::evidence::EvidenceInterval>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -1,5 +1,6 @@
 pub mod browser;
 pub mod cadence;
+pub mod evidence;
 pub mod kinematics;
 
 use std::sync::Arc;

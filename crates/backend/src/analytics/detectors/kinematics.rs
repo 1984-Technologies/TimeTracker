@@ -1,6 +1,12 @@
-use std::collections::HashSet;
+use std::collections::BTreeMap;
+
+use time::OffsetDateTime;
 
 use crate::analytics::{
+    detectors::evidence::{
+        ConfidenceConfig, EvidenceInterval, SignalFamily, linear_ramp, linear_ramp_down,
+        overall_confidence_for_intervals,
+    },
     model::{ActivitySegment, AnomalyFlag, DetectorVerdict, InputBucket, KinematicFeatures},
     ports::AuthenticityDetector,
 };
@@ -12,11 +18,16 @@ use crate::analytics::{
 pub struct FittsKinematicDetector {
     /// Размер скользящего окна в бакетах (8 бакетов ≈ 80–120 секунд активной работы).
     pub window_size: usize,
+    /// Предварительная некалиброванная конфигурация Evidence-модели.
+    pub config: ConfidenceConfig,
 }
 
 impl Default for FittsKinematicDetector {
     fn default() -> Self {
-        Self { window_size: 8 }
+        Self {
+            window_size: 8,
+            config: ConfidenceConfig::default(),
+        }
     }
 }
 
@@ -37,12 +48,22 @@ impl AuthenticityDetector for FittsKinematicDetector {
             return None;
         }
 
+        struct WindowHit {
+            start_idx: usize,
+            end_idx: usize,
+            start: OffsetDateTime,
+            end: OffsetDateTime,
+            cap: f64,
+            raw_strength: f64,
+            description: String,
+        }
+
         let win_len = self.window_size.min(samples.len()).max(5);
-        let mut raw_flags: Vec<AnomalyFlag> = Vec::new();
-        let mut infected_indices: HashSet<usize> = HashSet::new();
+        let mut hits_by_code: BTreeMap<&'static str, Vec<WindowHit>> = BTreeMap::new();
 
         for start_idx in 0..=samples.len().saturating_sub(win_len) {
-            let window = &samples[start_idx..start_idx + win_len];
+            let end_idx = start_idx + win_len;
+            let window = &samples[start_idx..end_idx];
             let win_start = window.first().unwrap().0.occurred_at;
             let win_end = window.last().unwrap().0.occurred_at + window.last().unwrap().0.duration;
             let n = window.len() as f64;
@@ -67,6 +88,7 @@ impl AuthenticityDetector for FittsKinematicDetector {
                 })
                 .sum::<f64>()
                 / n;
+            let cv_tp = cross_var_tp.sqrt() / mean_tp.max(0.1);
 
             let multi_traj_vars: Vec<f64> = window
                 .iter()
@@ -102,53 +124,74 @@ impl AuthenticityDetector for FittsKinematicDetector {
                 .sum::<f64>()
                 / n;
 
-            let mut window_anomalous = false;
+            let mut push_hit =
+                |code: &'static str, cap: f64, raw_strength: f64, description: String| {
+                    hits_by_code.entry(code).or_default().push(WindowHit {
+                        start_idx,
+                        end_idx,
+                        start: win_start,
+                        end: win_end,
+                        cap,
+                        raw_strength: raw_strength.clamp(0.0, 1.0),
+                        description,
+                    });
+                };
 
             // 1. Симметричный профиль скорости (MacKenzie / Yu): кривые Безье дают стабильный пик ~0.50 с малым разбросом
             if is_symmetric {
-                window_anomalous = true;
-                raw_flags.push(AnomalyFlag {
-                    start: win_start,
-                    end: win_end,
-                    code: "symmetric_velocity_profile".to_owned(),
-                    description: format!(
+                let center_s = linear_ramp_down((mean_asymmetry - 0.50).abs(), 0.02, 0.0);
+                let std_s = linear_ramp_down(asymmetry_std, 0.038, 0.0);
+                let raw_strength = 0.45 + 0.55 * 0.5 * (center_s + std_s);
+                push_hit(
+                    "symmetric_velocity_profile",
+                    self.config.cap_symmetric_velocity,
+                    raw_strength,
+                    format!(
                         "Symmetric trajectory speed profile (t_peak/MT={mean_asymmetry:.2}, std={asymmetry_std:.3}): no visual correction phase detected"
                     ),
-                });
+                );
             }
 
-            // 2. Нулевая дисперсия пропускной способности (межбакетная и внутрибакетная при trajectory_count >= 2)
-            let is_low_tp_variance = cross_var_tp < 0.03
-                || within_var_tp.is_some_and(|w_var| w_var < 0.04 && cross_var_tp < 0.20);
+            // 2. Низкая дисперсия пропускной способности с относительной проверкой CV_TP
+            // (защита от ложных срабатываний при медленной работе на тачпаде).
+            let is_low_tp_variance = (cross_var_tp < 0.03 && cv_tp < 0.06)
+                || within_var_tp
+                    .is_some_and(|w_var| w_var < 0.04 && cross_var_tp < 0.20 && cv_tp < 0.12);
             if is_low_tp_variance {
-                window_anomalous = true;
-                raw_flags.push(AnomalyFlag {
-                    start: win_start,
-                    end: win_end,
-                    code: "replay_zero_tp_variance".to_owned(),
-                    description: format!(
-                        "Low throughput variability (cross_var_TP={cross_var_tp:.4}): possible repeated playback"
+                let cross_s = linear_ramp_down(cv_tp, 0.12, 0.0);
+                let within_s = within_var_tp.map_or(cross_s, |w| linear_ramp_down(w, 0.04, 0.0));
+                let raw_strength = 0.45 + 0.55 * cross_s.max(within_s);
+                push_hit(
+                    "replay_zero_tp_variance",
+                    self.config.cap_low_tp_variance,
+                    raw_strength,
+                    format!(
+                        "Low throughput variability (cross_var_TP={cross_var_tp:.4}, CV_TP={cv_tp:.3}): possible repeated playback"
                     ),
-                });
+                );
             }
 
             let has_other_kinematic_anomaly =
                 is_symmetric || is_low_tp_variance || mean_alignment < 0.30;
 
-            // 3. Неестественно прямые траектории: идеальная прямая (< 1.005) — жёсткий признак синтетики сам по себе;
-            // зона 1.005..1.02 встречается на тачпадах, поэтому требует подтверждения другой аномалией кинематики.
-            let is_straight_synthetic = mean_straightness < 1.005
+            // 3. Неестественно прямые траектории: ужесточённый автономный порог < 1.003;
+            // зона 1.003..1.02 требует подтверждения другой аномалией кинематики.
+            let is_straight_synthetic = mean_straightness < 1.003
                 || (mean_straightness < 1.02 && has_other_kinematic_anomaly);
             if is_straight_synthetic {
-                window_anomalous = true;
-                raw_flags.push(AnomalyFlag {
-                    start: win_start,
-                    end: win_end,
-                    code: "unnaturally_straight_trajectories".to_owned(),
-                    description: format!(
+                let raw_strength = if mean_straightness < 1.003 {
+                    0.70 + 0.30 * linear_ramp_down(mean_straightness, 1.003, 1.000)
+                } else {
+                    0.35 + 0.35 * linear_ramp_down(mean_straightness, 1.02, 1.003)
+                };
+                push_hit(
+                    "unnaturally_straight_trajectories",
+                    self.config.cap_straight_trajectories,
+                    raw_strength,
+                    format!(
                         "Unnaturally straight trajectories (L/A={mean_straightness:.3}): no natural arc detected"
                     ),
-                });
+                );
             }
 
             // 4. Отсутствие паузы зрительной доводки перед кликами, подтвержденное кинематикой
@@ -159,46 +202,49 @@ impl AuthenticityDetector for FittsKinematicDetector {
                     || mean_alignment < 0.30
                     || is_low_tp_variance)
             {
-                window_anomalous = true;
-                raw_flags.push(AnomalyFlag {
-                    start: win_start,
-                    end: win_end,
-                    code: "robotic_pre_click_hover".to_owned(),
-                    description: format!(
+                let raw_strength = 0.45 + 0.55 * linear_ramp_down(hover_ms, 10.0, 0.0);
+                push_hit(
+                    "robotic_pre_click_hover",
+                    self.config.cap_robotic_hover,
+                    raw_strength,
+                    format!(
                         "Possible synthetic click without an aiming phase (mean hover={hover_ms:.1} ms)"
                     ),
-                });
+                );
             }
 
             // 5. Несогласованный разброс кликов (Grossman & Balakrishnan)
             if mean_alignment < 0.30 {
-                window_anomalous = true;
-                raw_flags.push(AnomalyFlag {
-                    start: win_start,
-                    end: win_end,
-                    code: "unaligned_click_scatter".to_owned(),
-                    description: format!(
+                let raw_strength = 0.45 + 0.55 * linear_ramp_down(mean_alignment, 0.30, 0.0);
+                push_hit(
+                    "unaligned_click_scatter",
+                    self.config.cap_unaligned_clicks,
+                    raw_strength,
+                    format!(
                         "Click dispersion does not correlate with the cursor approach direction (alignment={mean_alignment:.2})"
                     ),
-                });
+                );
             }
 
             // 6. Сверхчеловеческая пропускная способность: либо явный телепорт (> 35 бит/с),
-            // либо быстрые перелёты (> 8 бит/с) в сочетании с независимым признаком синтетики
-            // (симметричный Безье, идеальная прямая < 1.005 или нулевая дисперсия TP).
+            // либо быстрые перелёты (> 8 бит/с) в сочетании с независимым признаком синтетики.
             let is_superhuman_tp = mean_tp > 35.0
                 || (mean_tp > 8.0
-                    && (is_symmetric || mean_straightness < 1.005 || is_low_tp_variance));
+                    && (is_symmetric || mean_straightness < 1.003 || is_low_tp_variance));
             if is_superhuman_tp {
-                window_anomalous = true;
-                raw_flags.push(AnomalyFlag {
-                    start: win_start,
-                    end: win_end,
-                    code: "superhuman_throughput".to_owned(),
-                    description: format!(
+                let raw_strength = if mean_tp > 35.0 {
+                    0.75 + 0.25 * linear_ramp(mean_tp, 35.0, 60.0)
+                } else {
+                    0.45 + 0.40 * linear_ramp(mean_tp, 8.0, 20.0)
+                };
+                push_hit(
+                    "superhuman_throughput",
+                    self.config.cap_superhuman_tp,
+                    raw_strength,
+                    format!(
                         "Unusually high throughput (mean_TP={mean_tp:.2} bits/s, L/A={mean_straightness:.3})"
                     ),
-                });
+                );
             }
 
             // 7. Параметрическое блуждание без кликов (LogNormal + Bezier с линейной скоростью, например BusyMonkey):
@@ -220,62 +266,77 @@ impl AuthenticityDetector for FittsKinematicDetector {
                     && mean_straightness <= 1.12
                     && straightness_std < 0.030;
                 if is_parametric_wandering {
-                    window_anomalous = true;
-                    raw_flags.push(AnomalyFlag {
-                        start: win_start,
-                        end: win_end,
-                        code: "parametric_zero_click_wandering".to_owned(),
-                        description: format!(
+                    let asym_s = linear_ramp_down(asymmetry_std, 0.030, 0.005);
+                    let str_s = linear_ramp_down(straightness_std, 0.030, 0.005);
+                    let raw_strength = 0.50 + 0.50 * 0.5 * (asym_s + str_s);
+                    push_hit(
+                        "parametric_zero_click_wandering",
+                        self.config.cap_parametric_wandering,
+                        raw_strength,
+                        format!(
                             "Parametric ballistic cursor wandering without clicks (mean_TP={mean_tp:.2} bits/s, asym_std={asymmetry_std:.3}, L/A_std={straightness_std:.3})"
                         ),
-                    });
-                }
-            }
-
-            if window_anomalous {
-                for idx in start_idx..start_idx + win_len {
-                    infected_indices.insert(idx);
+                    );
                 }
             }
         }
 
-        let flags = super::merge_overlapping_flags(raw_flags);
-
-        let confidence = if flags.is_empty() {
-            1.0
-        } else {
-            let distinct_codes: HashSet<&str> = flags.iter().map(|f| f.code.as_str()).collect();
-            let infected_ratio =
-                (infected_indices.len() as f64 / samples.len() as f64).clamp(0.0, 1.0);
-
-            if distinct_codes.len() >= 2 && infected_ratio >= 0.45 {
-                0.0
-            } else if distinct_codes.len() == 1 {
-                // Одиночный флаг: плавно штрафует короткий выброс, но гарантированно роняет
-                // продолжительную синтетику (>= 50% смены -> <= 22%, >= 70% -> 0%).
-                let severity_penalty = (0.15 + 1.25 * infected_ratio).clamp(0.0, 1.0);
-                (1.0 - severity_penalty).clamp(0.0, 1.0)
-            } else if infected_ratio < 0.15 {
-                // Короткий изолированный эпизод (< 15% смены) плавно нарастает до полного штрафа к 15%,
-                // чтобы 6-минутный выброс в 8-часовом дне не обваливал итоговую оценку сразу до 15%.
-                let base = 0.10 + 0.08 * (distinct_codes.len().min(4) as f64);
-                let target_at_15 =
-                    (0.45 + 0.20 * (distinct_codes.len() as f64) + 0.55 * 0.15).clamp(0.0, 1.0);
-                let t = (infected_ratio / 0.15).clamp(0.0, 1.0);
-                let severity_penalty = base + (target_at_15 - base) * t;
-                (1.0 - severity_penalty).clamp(0.0, 1.0)
-            } else {
-                // Базовый штраф за доказанную синтетику + штраф за число нарушенных законов + доля смены
-                let severity_penalty =
-                    0.45 + 0.20 * (distinct_codes.len() as f64) + 0.55 * infected_ratio;
-                (1.0 - severity_penalty).clamp(0.0, 1.0)
+        // Учитываем корреляцию перекрывающихся скользящих окон:
+        // duration_factor считается по числу уникальных индексов бакетов в каждом связном эпизоде.
+        let mut evidence_intervals: Vec<EvidenceInterval> = Vec::new();
+        for (code, hits) in hits_by_code {
+            let family = SignalFamily::from_flag_code(code);
+            let mut i = 0;
+            while i < hits.len() {
+                let group_start_idx = hits[i].start_idx;
+                let mut group_end_idx = hits[i].end_idx;
+                let mut j = i + 1;
+                while j < hits.len() && hits[j].start_idx <= group_end_idx {
+                    if hits[j].end_idx > group_end_idx {
+                        group_end_idx = hits[j].end_idx;
+                    }
+                    j += 1;
+                }
+                let unique_buckets = group_end_idx.saturating_sub(group_start_idx);
+                let duration_factor = 0.50 + 0.50 * linear_ramp(unique_buckets as f64, 8.0, 24.0);
+                for hit in &hits[i..j] {
+                    if hit.end <= hit.start {
+                        continue;
+                    }
+                    let evidence = (hit.cap * hit.raw_strength * duration_factor).clamp(0.0, 1.0);
+                    if evidence < self.config.noise_floor {
+                        continue;
+                    }
+                    evidence_intervals.push(EvidenceInterval {
+                        start: hit.start,
+                        end: hit.end,
+                        family,
+                        evidence,
+                        flag: AnomalyFlag {
+                            start: hit.start,
+                            end: hit.end,
+                            code: code.to_owned(),
+                            description: hit.description.clone(),
+                        },
+                    });
+                }
+                i = j;
             }
-        };
+        }
+
+        let confidence = overall_confidence_for_intervals(&evidence_intervals, &self.config);
+        let flags = super::merge_overlapping_flags(
+            evidence_intervals
+                .iter()
+                .map(|iv| iv.flag.clone())
+                .collect(),
+        );
 
         Some(DetectorVerdict {
             detector: self.name().to_owned(),
             human_confidence: confidence,
             flags,
+            evidence_intervals,
         })
     }
 }
@@ -437,7 +498,11 @@ mod tests {
             .evaluate(&[seg])
             .expect("verdict must be produced");
 
-        assert_eq!(verdict.human_confidence, 0.0);
+        assert!(
+            verdict.human_confidence < 0.60,
+            "expected drop on noisy bezier bot, got {}",
+            verdict.human_confidence
+        );
         assert!(
             verdict
                 .flags
@@ -680,7 +745,11 @@ mod tests {
             .evaluate(&[seg])
             .expect("verdict must be produced");
 
-        assert_eq!(verdict.human_confidence, 0.0);
+        assert!(
+            verdict.human_confidence < 0.60,
+            "expected drop on ideal straight line bot, got {}",
+            verdict.human_confidence
+        );
         assert!(
             verdict
                 .flags
@@ -723,7 +792,11 @@ mod tests {
             .evaluate(&[seg])
             .expect("verdict must be produced");
 
-        assert_eq!(verdict.human_confidence, 0.0);
+        assert!(
+            verdict.human_confidence < 0.60,
+            "expected drop on teleport bot, got {}",
+            verdict.human_confidence
+        );
         assert!(
             verdict
                 .flags
@@ -766,7 +839,11 @@ mod tests {
             .evaluate(&[seg])
             .expect("verdict must be produced");
 
-        assert_eq!(verdict.human_confidence, 0.0);
+        assert!(
+            verdict.human_confidence < 0.45,
+            "expected drop on macro replay bot, got {}",
+            verdict.human_confidence
+        );
         assert!(
             verdict
                 .flags
@@ -835,10 +912,11 @@ mod tests {
             .evaluate(&[long_seg])
             .expect("long verdict");
         assert!(
-            long_verdict.human_confidence < 0.25,
-            "expected sustained anomaly confidence < 0.25, got {}",
+            long_verdict.human_confidence < 0.35,
+            "expected sustained anomaly confidence < 0.35, got {}",
             long_verdict.human_confidence
         );
+        assert!(long_verdict.human_confidence < short_verdict.human_confidence);
     }
 
     #[test]
@@ -946,9 +1024,14 @@ mod tests {
             takeover.human_confidence
         );
 
-        // Половина смены (100/200 = 50%): жёсткий 0.0
+        // Половина смены (100/200 = 50%): сохраняет масштабную инвариантность относительно 35 бакетов
         let half = eval_with_bot_count(100);
-        assert_eq!(half.human_confidence, 0.0);
+        assert!(
+            half.human_confidence < 0.15,
+            "expected sustained takeover confidence < 0.15, got {}",
+            half.human_confidence
+        );
+        assert!((half.human_confidence - takeover.human_confidence).abs() < 1e-12);
     }
 
     #[test]
@@ -1029,12 +1112,62 @@ mod tests {
             .evaluate(&[seg])
             .expect("verdict must be produced");
 
-        assert_eq!(verdict.human_confidence, 0.0);
+        assert!(
+            verdict.human_confidence < 0.65,
+            "expected drop on parametric wandering, got {}",
+            verdict.human_confidence
+        );
         assert!(
             verdict
                 .flags
                 .iter()
                 .any(|f| f.code == "parametric_zero_click_wandering")
         );
+    }
+
+    #[test]
+    fn does_not_flag_slow_touchpad_with_low_abs_var_but_normal_cv_tp() {
+        // Медленный тачпад: mean_TP ~ 1.8 бит/с, cross_var_TP < 0.03,
+        // но относительный разброс CV_TP >= 0.06 -> не должен срабатывать replay_zero_tp_variance.
+        let tps = [1.65, 1.95, 1.70, 1.92, 1.62, 1.98, 1.68, 1.94, 1.66, 1.96];
+        let buckets: Vec<InputBucket> = tps
+            .iter()
+            .enumerate()
+            .map(|(i, &tp)| {
+                bucket(
+                    1000 + (i as i64) * 10,
+                    KinematicFeatures {
+                        trajectory_count: 3,
+                        mean_throughput_bps: tp,
+                        throughput_variance: 0.12,
+                        mean_velocity_asymmetry: 0.31 + (i % 3) as f64 * 0.02,
+                        mean_straightness_ratio: 1.08,
+                        mean_pre_click_hover_ms: 75.0,
+                        approach_angle_alignment: 0.72,
+                    },
+                )
+            })
+            .collect();
+
+        let seg = ActivitySegment {
+            start: ts(1000),
+            end: ts(1100),
+            is_idle: false,
+            context: None,
+            category: ActivityCategory::DeepWork { project: None },
+            buckets,
+        };
+
+        let verdict = FittsKinematicDetector::default()
+            .evaluate(&[seg])
+            .expect("verdict must be produced");
+
+        assert!(
+            !verdict
+                .flags
+                .iter()
+                .any(|f| f.code == "replay_zero_tp_variance")
+        );
+        assert_eq!(verdict.human_confidence, 1.0);
     }
 }

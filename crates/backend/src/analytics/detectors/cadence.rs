@@ -1,6 +1,12 @@
 use std::collections::HashSet;
 
+use time::OffsetDateTime;
+
 use crate::analytics::{
+    detectors::evidence::{
+        ConfidenceConfig, EvidenceInterval, SignalFamily, linear_ramp, linear_ramp_down,
+        overall_confidence_for_intervals,
+    },
     model::{ActivitySegment, AnomalyFlag, DetectorVerdict, InputBucket},
     ports::AuthenticityDetector,
 };
@@ -23,6 +29,8 @@ pub struct BucketCadenceDetector {
     pub min_sustained_mouse_only_buckets: usize,
     /// Максимальная тихая пауза внутри серии чистой мыши (например, Wait-скрипт).
     pub max_mouse_only_gap_sec: f64,
+    /// Предварительная некалиброванная конфигурация Evidence-модели.
+    pub config: ConfidenceConfig,
 }
 
 impl Default for BucketCadenceDetector {
@@ -35,6 +43,7 @@ impl Default for BucketCadenceDetector {
             max_uniform_cv: 0.35,
             min_sustained_mouse_only_buckets: 15,
             max_mouse_only_gap_sec: 120.0,
+            config: ConfidenceConfig::default(),
         }
     }
 }
@@ -61,43 +70,62 @@ impl AuthenticityDetector for BucketCadenceDetector {
             return None;
         }
 
-        let mut flags = Vec::new();
+        let mut evidence_intervals: Vec<EvidenceInterval> = Vec::new();
+        evidence_intervals.extend(self.detect_periodic_jiggler(&active_buckets));
+        evidence_intervals.extend(self.detect_uniform_synthetic_motion(&active_buckets));
+        evidence_intervals.extend(self.detect_sustained_mouse_only(&active_buckets));
+        evidence_intervals.extend(self.detect_cyclic_replay(&active_buckets));
 
-        flags.extend(self.detect_periodic_jiggler(&active_buckets));
-        flags.extend(self.detect_uniform_synthetic_motion(&active_buckets));
-        flags.extend(self.detect_sustained_mouse_only(&active_buckets));
-        flags.extend(self.detect_cyclic_replay(&active_buckets));
+        let confidence = overall_confidence_for_intervals(&evidence_intervals, &self.config);
+        let flags = super::merge_overlapping_flags(
+            evidence_intervals
+                .iter()
+                .map(|iv| iv.flag.clone())
+                .collect(),
+        );
 
-        let anomalous_bucket_count = active_buckets
-            .iter()
-            .filter(|b| {
-                flags
-                    .iter()
-                    .any(|f| b.occurred_at >= f.start && b.occurred_at <= f.end)
-            })
-            .count();
-
-        let anomaly_ratio =
-            (anomalous_bucket_count as f64 / active_buckets.len() as f64).clamp(0.0, 1.0);
-        let confidence = if flags.is_empty() {
-            1.0
-        } else if anomaly_ratio >= 0.75 {
-            0.0
-        } else {
-            (1.0 - 0.55 - 0.60 * anomaly_ratio).clamp(0.0, 1.0)
-        };
         Some(DetectorVerdict {
             detector: self.name().to_owned(),
             human_confidence: confidence,
             flags,
+            evidence_intervals,
         })
     }
 }
 
 impl BucketCadenceDetector {
+    fn build_evidence(
+        &self,
+        start: OffsetDateTime,
+        end: OffsetDateTime,
+        code: &str,
+        description: String,
+        evidence: f64,
+    ) -> Option<EvidenceInterval> {
+        if end <= start || !evidence.is_finite() {
+            return None;
+        }
+        let clamped = evidence.clamp(0.0, 1.0);
+        if clamped < self.config.noise_floor {
+            return None;
+        }
+        Some(EvidenceInterval {
+            start,
+            end,
+            family: SignalFamily::from_flag_code(code),
+            evidence: clamped,
+            flag: AnomalyFlag {
+                start,
+                end,
+                code: code.to_owned(),
+                description,
+            },
+        })
+    }
+
     /// Проверка 1: Поиск регулярных импульсов мыши без кликов и клавиатуры в скользящем окне
     /// (USB-джиггер / таймер с возможным джиттером интервала).
-    fn detect_periodic_jiggler(&self, buckets: &[&InputBucket]) -> Vec<AnomalyFlag> {
+    fn detect_periodic_jiggler(&self, buckets: &[&InputBucket]) -> Vec<EvidenceInterval> {
         let mouse_only: Vec<&InputBucket> = buckets
             .iter()
             .copied()
@@ -109,14 +137,23 @@ impl BucketCadenceDetector {
             return Vec::new();
         }
 
-        let mut real_input_times: Vec<time::OffsetDateTime> = buckets
+        let mut real_input_times: Vec<OffsetDateTime> = buckets
             .iter()
             .filter(|b| b.keypress_count > 0 || b.mouse_click_count > 0)
             .map(|b| b.occurred_at)
             .collect();
         real_input_times.sort_unstable();
 
-        let mut raw_flags = Vec::new();
+        struct JigglerHit {
+            start: OffsetDateTime,
+            end: OffsetDateTime,
+            pulse_times: Vec<OffsetDateTime>,
+            strength: f64,
+            mean: f64,
+            cv: f64,
+        }
+
+        let mut hits: Vec<JigglerHit> = Vec::new();
 
         for window in mouse_only.windows(win_size) {
             let mut intervals_sec = Vec::with_capacity(win_size - 1);
@@ -140,12 +177,14 @@ impl BucketCadenceDetector {
             }
 
             let first = window.first().unwrap().occurred_at;
-            let last = window.last().unwrap().occurred_at;
+            let last_bucket = window.last().unwrap();
+            let last_at = last_bucket.occurred_at;
+            let end = last_at + last_bucket.duration;
 
             // Если внутри интервала между пульсами были реальные нажатия клавиш или клики,
             // это естественные паузы между набором текста, а не изолированный джиггер.
             let idx = real_input_times.partition_point(|&t| t < first);
-            let has_real_input_inside = real_input_times.get(idx).is_some_and(|&t| t <= last);
+            let has_real_input_inside = real_input_times.get(idx).is_some_and(|&t| t <= last_at);
             if has_real_input_inside {
                 continue;
             }
@@ -163,24 +202,59 @@ impl BucketCadenceDetector {
 
             let cv = std_dev / mean;
             if cv <= cv_threshold {
-                raw_flags.push(AnomalyFlag {
+                let strength = linear_ramp_down(cv, cv_threshold, 0.0).max(0.35);
+                hits.push(JigglerHit {
                     start: first,
-                    end: last,
-                    code: "periodic_mouse_jiggler".to_owned(),
-                    description: format!(
-                        "Periodic mouse movement without clicks or keyboard input at ~{mean:.1} s intervals (CV={cv:.3})"
-                    ),
+                    end,
+                    pulse_times: window.iter().map(|b| b.occurred_at).collect(),
+                    strength,
+                    mean,
+                    cv,
                 });
             }
         }
 
-        super::merge_overlapping_flags(raw_flags)
+        // Группируем перекрывающиеся окна и считаем уникальные пульсы внутри каждого эпизода.
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < hits.len() {
+            let mut group_end = hits[i].end;
+            let mut unique_pulses: HashSet<OffsetDateTime> =
+                hits[i].pulse_times.iter().copied().collect();
+            let mut j = i + 1;
+            while j < hits.len() && hits[j].start <= group_end {
+                if hits[j].end > group_end {
+                    group_end = hits[j].end;
+                }
+                unique_pulses.extend(hits[j].pulse_times.iter().copied());
+                j += 1;
+            }
+            let duration_factor = 0.65 + 0.35 * linear_ramp(unique_pulses.len() as f64, 5.0, 10.0);
+            for hit in &hits[i..j] {
+                let evidence = self.config.cap_periodic_jiggler * hit.strength * duration_factor;
+                if let Some(iv) = self.build_evidence(
+                    hit.start,
+                    hit.end,
+                    "periodic_mouse_jiggler",
+                    format!(
+                        "Periodic mouse movement without clicks or keyboard input at ~{:.1} s intervals (CV={:.3})",
+                        hit.mean, hit.cv
+                    ),
+                    evidence,
+                ) {
+                    out.push(iv);
+                }
+            }
+            i = j;
+        }
+
+        out
     }
 
     /// Проверка 2: Поиск длительных отрезков неестественно равномерного движения курсора (smooth_wander),
     /// допускает до 1 изолированного клика внутри серии без клавиатуры.
-    fn detect_uniform_synthetic_motion(&self, buckets: &[&InputBucket]) -> Vec<AnomalyFlag> {
-        let mut flags = Vec::new();
+    fn detect_uniform_synthetic_motion(&self, buckets: &[&InputBucket]) -> Vec<EvidenceInterval> {
+        let mut out = Vec::new();
         let mut run: Vec<&InputBucket> = Vec::new();
         let mut clicks_in_run = 0usize;
 
@@ -189,8 +263,8 @@ impl BucketCadenceDetector {
                 .last()
                 .is_some_and(|prev| (bucket.occurred_at - prev.occurred_at).as_seconds_f64() > 25.0)
             {
-                if let Some(flag) = self.evaluate_motion_run(&run) {
-                    flags.push(flag);
+                if let Some(iv) = self.evaluate_motion_run(&run) {
+                    out.push(iv);
                 }
                 run.clear();
                 clicks_in_run = 0;
@@ -209,22 +283,22 @@ impl BucketCadenceDetector {
                 clicks_in_run = 1;
                 run.push(bucket);
             } else {
-                if let Some(flag) = self.evaluate_motion_run(&run) {
-                    flags.push(flag);
+                if let Some(iv) = self.evaluate_motion_run(&run) {
+                    out.push(iv);
                 }
                 run.clear();
                 clicks_in_run = 0;
             }
         }
 
-        if let Some(flag) = self.evaluate_motion_run(&run) {
-            flags.push(flag);
+        if let Some(iv) = self.evaluate_motion_run(&run) {
+            out.push(iv);
         }
 
-        flags
+        out
     }
 
-    fn evaluate_motion_run(&self, run: &[&InputBucket]) -> Option<AnomalyFlag> {
+    fn evaluate_motion_run(&self, run: &[&InputBucket]) -> Option<EvidenceInterval> {
         let motion_buckets: Vec<&InputBucket> = run
             .iter()
             .copied()
@@ -248,22 +322,27 @@ impl BucketCadenceDetector {
         if cv <= self.max_uniform_cv {
             let start = run.first().unwrap().occurred_at;
             let end = run.last().unwrap().occurred_at + run.last().unwrap().duration;
-            return Some(AnomalyFlag {
+            let strength = linear_ramp_down(cv, self.max_uniform_cv, 0.05).max(0.40);
+            let duration_factor =
+                0.55 + 0.45 * linear_ramp(motion_buckets.len() as f64, 12.0, 24.0);
+            let evidence = self.config.cap_uniform_motion * strength * duration_factor;
+            return self.build_evidence(
                 start,
                 end,
-                code: "uniform_synthetic_motion".to_owned(),
-                description: format!(
+                "uniform_synthetic_motion",
+                format!(
                     "Unusually uniform mouse movement (~{mean:.1} events/10 s, CV={cv:.3}) without keyboard input"
                 ),
-            });
+                evidence,
+            );
         }
 
         None
     }
 
     /// Проверка 3: Длительная серия активной мыши без кликов и клавиатуры; допускает паузы Wait до `max_mouse_only_gap_sec`.
-    fn detect_sustained_mouse_only(&self, buckets: &[&InputBucket]) -> Vec<AnomalyFlag> {
-        let mut flags = Vec::new();
+    fn detect_sustained_mouse_only(&self, buckets: &[&InputBucket]) -> Vec<EvidenceInterval> {
+        let mut out = Vec::new();
         let mut run: Vec<&InputBucket> = Vec::new();
 
         for &bucket in buckets {
@@ -271,35 +350,15 @@ impl BucketCadenceDetector {
                 (bucket.occurred_at - prev.occurred_at).as_seconds_f64()
                     > self.max_mouse_only_gap_sec
             }) {
-                if run.len() >= self.min_sustained_mouse_only_buckets {
-                    let start = run.first().unwrap().occurred_at;
-                    let end = run.last().unwrap().occurred_at + run.last().unwrap().duration;
-                    flags.push(AnomalyFlag {
-                        start,
-                        end,
-                        code: "sustained_mouse_only_no_keyboard".to_owned(),
-                        description: format!(
-                            "Extended continuous mouse-only activity ({} consecutive intervals) without keystrokes or clicks",
-                            run.len()
-                        ),
-                    });
+                if let Some(iv) = self.evaluate_mouse_only_run(&run) {
+                    out.push(iv);
                 }
                 run.clear();
             }
 
             if bucket.keypress_count > 0 || bucket.mouse_click_count > 0 {
-                if run.len() >= self.min_sustained_mouse_only_buckets {
-                    let start = run.first().unwrap().occurred_at;
-                    let end = run.last().unwrap().occurred_at + run.last().unwrap().duration;
-                    flags.push(AnomalyFlag {
-                        start,
-                        end,
-                        code: "sustained_mouse_only_no_keyboard".to_owned(),
-                        description: format!(
-                            "Extended continuous mouse-only activity ({} consecutive intervals) without keystrokes or clicks",
-                            run.len()
-                        ),
-                    });
+                if let Some(iv) = self.evaluate_mouse_only_run(&run) {
+                    out.push(iv);
                 }
                 run.clear();
             } else if bucket.mouse_move_count >= 5 {
@@ -307,25 +366,49 @@ impl BucketCadenceDetector {
             }
         }
 
-        if run.len() >= self.min_sustained_mouse_only_buckets {
-            let start = run.first().unwrap().occurred_at;
-            let end = run.last().unwrap().occurred_at + run.last().unwrap().duration;
-            flags.push(AnomalyFlag {
-                start,
-                end,
-                code: "sustained_mouse_only_no_keyboard".to_owned(),
-                description: format!(
-                    "Extended continuous mouse-only activity ({} consecutive intervals) without keystrokes or clicks",
-                    run.len()
-                ),
-            });
+        if let Some(iv) = self.evaluate_mouse_only_run(&run) {
+            out.push(iv);
         }
 
-        flags
+        out
+    }
+
+    fn evaluate_mouse_only_run(&self, run: &[&InputBucket]) -> Option<EvidenceInterval> {
+        if run.len() < self.min_sustained_mouse_only_buckets {
+            return None;
+        }
+        let start = run.first().unwrap().occurred_at;
+        let end = run.last().unwrap().occurred_at + run.last().unwrap().duration;
+        let total_span_sec = (end - start).as_seconds_f64().max(10.0);
+        let density = (run.len() as f64 * 10.0) / total_span_sec;
+        let mean_moves =
+            run.iter().map(|b| b.mouse_move_count as f64).sum::<f64>() / (run.len() as f64);
+
+        // Защита от ложноположительных срабатываний на редких движениях при чтении PDF/документации.
+        if density < 0.45 || mean_moves < 15.0 {
+            return None;
+        }
+
+        let density_strength = linear_ramp(density, 0.45, 0.90);
+        let move_strength = linear_ramp(mean_moves, 15.0, 45.0);
+        let strength = (0.55 + 0.45 * 0.5 * (density_strength + move_strength)).clamp(0.0, 1.0);
+        let duration_factor = 0.60 + 0.40 * linear_ramp(run.len() as f64, 15.0, 30.0);
+        let evidence = self.config.cap_sustained_mouse_only * strength * duration_factor;
+
+        self.build_evidence(
+            start,
+            end,
+            "sustained_mouse_only_no_keyboard",
+            format!(
+                "Extended continuous mouse-only activity ({} consecutive intervals) without keystrokes or clicks",
+                run.len()
+            ),
+            evidence,
+        )
     }
 
     /// Проверка 4: Автокорреляция зацикленного записанного сценария (RecordedScriptCfg) по 10-секундной сетке.
-    fn detect_cyclic_replay(&self, buckets: &[&InputBucket]) -> Vec<AnomalyFlag> {
+    fn detect_cyclic_replay(&self, buckets: &[&InputBucket]) -> Vec<EvidenceInterval> {
         if buckets.len() < 12 {
             return Vec::new();
         }
@@ -462,6 +545,10 @@ impl BucketCadenceDetector {
                 if corr < 0.85 {
                     continue;
                 }
+                let overlap = n - lag;
+                if overlap < 18 && !(overlap >= 12 && corr >= 0.90) {
+                    continue;
+                }
 
                 let prev_corr = autocorr_at(lag - 1).unwrap_or(0.0);
                 if corr - prev_corr < 0.15 {
@@ -492,15 +579,22 @@ impl BucketCadenceDetector {
             }
 
             if let Some((best_lag, best_corr)) = best {
-                flags.push(AnomalyFlag {
-                    start: first_bucket.occurred_at,
-                    end: last_bucket.occurred_at + last_bucket.duration,
-                    code: "cyclic_replay_pattern".to_owned(),
-                    description: format!(
+                let strength = 0.45 + 0.55 * linear_ramp(best_corr, 0.85, 0.97);
+                let cycles = (n - best_lag) as f64 / (best_lag as f64);
+                let duration_factor = 0.65 + 0.35 * linear_ramp(cycles, 1.5, 3.0);
+                let evidence = self.config.cap_cyclic_replay * strength * duration_factor;
+                if let Some(iv) = self.build_evidence(
+                    first_bucket.occurred_at,
+                    last_bucket.occurred_at + last_bucket.duration,
+                    "cyclic_replay_pattern",
+                    format!(
                         "Repeating input sequence detected (period ~{} s, correlation={best_corr:.2}): possible looped macro or recorded replay",
                         best_lag * 10
                     ),
-                });
+                    evidence,
+                ) {
+                    flags.push(iv);
+                }
             }
         }
 
@@ -654,7 +748,11 @@ mod tests {
             .evaluate(&[make_segment(buckets)])
             .expect("verdict must be produced");
 
-        assert!(verdict.human_confidence < 0.35);
+        assert!(
+            verdict.human_confidence < 0.60,
+            "expected continuous drop for jittered jiggler, got {}",
+            verdict.human_confidence
+        );
         assert!(
             verdict
                 .flags
@@ -682,7 +780,11 @@ mod tests {
             .evaluate(&[make_segment(buckets)])
             .expect("verdict must be produced");
 
-        assert_eq!(verdict.human_confidence, 0.0);
+        assert!(
+            verdict.human_confidence < 0.65,
+            "expected continuous drop for uniform motion, got {}",
+            verdict.human_confidence
+        );
         assert!(
             verdict
                 .flags
@@ -835,7 +937,11 @@ mod tests {
             .evaluate(&[make_segment(buckets)])
             .expect("verdict must be produced");
 
-        assert_eq!(verdict.human_confidence, 0.0);
+        assert!(
+            verdict.human_confidence < 0.50,
+            "expected low confidence for sustained smooth wander, got {}",
+            verdict.human_confidence
+        );
         let flag = verdict
             .flags
             .iter()
@@ -875,7 +981,11 @@ mod tests {
             .evaluate(&[make_segment(buckets)])
             .expect("verdict must be produced");
 
-        assert_eq!(verdict.human_confidence, 0.0);
+        assert!(
+            verdict.human_confidence < 0.45,
+            "expected low confidence for cyclic replay, got {}",
+            verdict.human_confidence
+        );
         assert!(
             verdict
                 .flags
@@ -937,5 +1047,37 @@ mod tests {
 
         assert_eq!(verdict.human_confidence, 1.0);
         assert!(verdict.flags.is_empty());
+    }
+
+    #[test]
+    fn does_not_flag_sparse_pdf_reading_nudges_as_sustained_mouse_only() {
+        // 18 редких движений мыши раз в 40–60 секунд при чтении PDF:
+        // density ~ 0.20 < 0.45 -> не должно помечаться как sustained_mouse_only_no_keyboard.
+        let mut buckets = Vec::new();
+        let mut t = 1000_i64;
+        for i in 0..18 {
+            if i > 0 {
+                t += if i % 2 == 0 { 40 } else { 60 };
+            }
+            buckets.push(InputBucket {
+                occurred_at: ts(t),
+                duration: Duration::from_secs(10),
+                keypress_count: 0,
+                mouse_click_count: 0,
+                mouse_move_count: 18,
+                kinematics: None,
+            });
+        }
+
+        let verdict = BucketCadenceDetector::default()
+            .evaluate(&[make_segment(buckets)])
+            .expect("verdict must be produced");
+
+        assert!(
+            !verdict
+                .flags
+                .iter()
+                .any(|f| f.code == "sustained_mouse_only_no_keyboard")
+        );
     }
 }

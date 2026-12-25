@@ -515,8 +515,9 @@ impl AnalyticsEngine {
                     effective_end,
                 );
                 let dev_human_confidence_distribution =
-                    probabilistic::compute_human_confidence_distribution(
+                    probabilistic::compute_human_confidence_distribution_with_verdicts(
                         &dev_segments,
+                        &dev_verdicts,
                         dev_confidence,
                     );
                 let dev_kinematic_distributions =
@@ -863,15 +864,10 @@ fn compute_median(values: &mut [u64]) -> u64 {
 }
 
 fn aggregate_confidence(verdicts: &[DetectorVerdict]) -> Option<f64> {
-    if verdicts.is_empty() {
-        return None;
-    }
-    let product = verdicts
-        .iter()
-        .map(|v| v.human_confidence.clamp(0.0, 1.0))
-        .product::<f64>()
-        .clamp(0.0, 1.0);
-    Some(product)
+    detectors::evidence::overall_confidence(
+        verdicts,
+        &detectors::evidence::ConfidenceConfig::default(),
+    )
 }
 
 fn app_rule(rules: &HashMap<String, ActivityLabel>, app_id: &str) -> Option<ActivityLabel> {
@@ -1378,11 +1374,13 @@ mod tests {
                 detector: "cadence".to_owned(),
                 human_confidence: 1.0,
                 flags: Vec::new(),
+                evidence_intervals: Vec::new(),
             },
             DetectorVerdict {
                 detector: "kinematics".to_owned(),
                 human_confidence: 0.0,
                 flags: Vec::new(),
+                evidence_intervals: Vec::new(),
             },
         ];
         assert_eq!(aggregate_confidence(&mixed), Some(0.0));
