@@ -164,7 +164,7 @@ impl BrowserBehaviorDetector {
             let mut valid = true;
             for pair in window.windows(2) {
                 let dt = (pair[1].at - pair[0].at).as_seconds_f64();
-                if (10.0..=300.0).contains(&dt) {
+                if (2.0..=300.0).contains(&dt) {
                     intervals_sec.push(dt);
                 } else {
                     valid = false;
@@ -223,7 +223,7 @@ impl BrowserBehaviorDetector {
 
             for bucket in &seg.buckets {
                 if run.last().is_some_and(|prev| {
-                    (bucket.occurred_at - prev.occurred_at).as_seconds_f64() > 25.0
+                    (bucket.occurred_at - prev.occurred_at).as_seconds_f64() > 120.0
                 }) {
                     if let Some(flag) = self.evaluate_static_run(&run) {
                         flags.push(flag);
@@ -391,5 +391,85 @@ mod tests {
                 .iter()
                 .any(|f| f.code == "periodic_tab_switching")
         );
+    }
+
+    #[test]
+    fn flags_fast_5s_automated_tab_switcher() {
+        // BusyMonkey extension switches tabs every 5 seconds with no keyboard input
+        let mut segments = Vec::new();
+        for i in 0..8 {
+            let start = i * 5;
+            let end = start + 5;
+            segments.push(browser_seg(
+                start,
+                end,
+                200 + (i % 3),
+                vec![InputBucket {
+                    occurred_at: ts(start),
+                    duration: Duration::from_secs(5),
+                    keypress_count: 0,
+                    mouse_click_count: 0,
+                    mouse_move_count: 1,
+                    kinematics: None,
+                }],
+            ));
+        }
+
+        let verdict = BrowserBehaviorDetector::default()
+            .evaluate(&segments)
+            .expect("verdict must be produced");
+
+        assert_eq!(verdict.human_confidence, 0.0);
+        assert!(
+            verdict
+                .flags
+                .iter()
+                .any(|f| f.code == "periodic_tab_switching")
+        );
+    }
+
+    #[test]
+    fn does_not_flag_quick_irregular_human_tab_flipping() {
+        // Irregular rapid human tab flipping should not trigger periodic switching
+        let offsets = [1, 4, 2, 11, 3, 18, 2];
+        let mut segments = Vec::new();
+        let mut t = 0;
+        for (i, dt) in offsets.into_iter().enumerate() {
+            let end = t + dt;
+            segments.push(browser_seg(
+                t,
+                end,
+                300 + (i as i64 % 3),
+                vec![InputBucket {
+                    occurred_at: ts(t),
+                    duration: Duration::from_secs(dt as u64),
+                    keypress_count: 0,
+                    mouse_click_count: 0,
+                    mouse_move_count: 2,
+                    kinematics: None,
+                }],
+            ));
+            t = end;
+        }
+        segments.push(browser_seg(
+            t,
+            t + 5,
+            302,
+            vec![InputBucket {
+                occurred_at: ts(t),
+                duration: Duration::from_secs(5),
+                keypress_count: 0,
+                mouse_click_count: 0,
+                mouse_move_count: 2,
+                kinematics: None,
+            }],
+        ));
+
+        let verdict = BrowserBehaviorDetector::default()
+            .evaluate(&segments)
+            .expect("verdict must be produced");
+
+        assert_eq!(verdict.human_confidence, 1.0);
+        assert!(verdict.flags.is_empty());
     }
 }

@@ -52,7 +52,7 @@ impl AuthenticityDetector for FittsKinematicDetector {
                 .map(|(_, k)| k.mean_velocity_asymmetry)
                 .collect();
             let (mean_asymmetry, asymmetry_std) = super::mean_and_std(&asymmetry_values);
-            let is_symmetric = (0.47..=0.53).contains(&mean_asymmetry) && asymmetry_std < 0.05;
+            let is_symmetric = (0.48..=0.52).contains(&mean_asymmetry) && asymmetry_std < 0.038;
 
             let mean_tp = window
                 .iter()
@@ -199,6 +199,37 @@ impl AuthenticityDetector for FittsKinematicDetector {
                         "Unusually high throughput (mean_TP={mean_tp:.2} bits/s, L/A={mean_straightness:.3})"
                     ),
                 });
+            }
+
+            // 7. Параметрическое блуждание без кликов (LogNormal + Bezier с линейной скоростью, например BusyMonkey):
+            // срабатывает даже если скрипт нажимает CapsLock/Alt+Tab (keypress_count > 0).
+            if window.len() >= 8 {
+                let total_clicks: u64 = window.iter().map(|(b, _)| b.mouse_click_count).sum();
+                let total_trajectories: u32 = window.iter().map(|(_, k)| k.trajectory_count).sum();
+                let straightness_values: Vec<f64> = window
+                    .iter()
+                    .map(|(_, k)| k.mean_straightness_ratio)
+                    .collect();
+                let (_, straightness_std) = super::mean_and_std(&straightness_values);
+
+                let is_parametric_wandering = total_clicks == 0
+                    && total_trajectories >= 12
+                    && mean_tp <= 5.0
+                    && cross_var_tp < 0.65
+                    && asymmetry_std < 0.030
+                    && mean_straightness <= 1.12
+                    && straightness_std < 0.030;
+                if is_parametric_wandering {
+                    window_anomalous = true;
+                    raw_flags.push(AnomalyFlag {
+                        start: win_start,
+                        end: win_end,
+                        code: "parametric_zero_click_wandering".to_owned(),
+                        description: format!(
+                            "Parametric ballistic cursor wandering without clicks (mean_TP={mean_tp:.2} bits/s, asym_std={asymmetry_std:.3}, L/A_std={straightness_std:.3})"
+                        ),
+                    });
+                }
             }
 
             if window_anomalous {
@@ -918,5 +949,92 @@ mod tests {
         // Половина смены (100/200 = 50%): жёсткий 0.0
         let half = eval_with_bot_count(100);
         assert_eq!(half.human_confidence, 0.0);
+    }
+
+    #[test]
+    fn does_not_flag_borderline_human_asymmetry_047_std_049() {
+        // Real human sample observed around t_peak/MT=0.47, std=0.049
+        let asymmetries = [0.42, 0.52, 0.41, 0.53, 0.42, 0.52, 0.42, 0.52, 0.41, 0.53];
+        let buckets: Vec<InputBucket> = asymmetries
+            .iter()
+            .enumerate()
+            .map(|(i, &asym)| {
+                bucket(
+                    1000 + (i as i64) * 10,
+                    KinematicFeatures {
+                        trajectory_count: 4,
+                        mean_throughput_bps: 4.5 + (i % 4) as f64 * 0.6,
+                        throughput_variance: 1.1,
+                        mean_velocity_asymmetry: asym,
+                        mean_straightness_ratio: 1.08,
+                        mean_pre_click_hover_ms: 65.0,
+                        approach_angle_alignment: 0.72,
+                    },
+                )
+            })
+            .collect();
+
+        let seg = ActivitySegment {
+            start: ts(1000),
+            end: ts(1100),
+            is_idle: false,
+            context: None,
+            category: ActivityCategory::DeepWork { project: None },
+            buckets,
+        };
+
+        let verdict = FittsKinematicDetector::default()
+            .evaluate(&[seg])
+            .expect("verdict must be produced");
+
+        assert_eq!(verdict.human_confidence, 1.0);
+        assert!(verdict.flags.is_empty());
+    }
+
+    #[test]
+    fn flags_busymonkey_lognormal_bezier_wandering_even_with_capslock() {
+        // Simulates BusyMonkey SmoothWander (LogNormal + Bezier + CapsLock, zero clicks)
+        let tps = [2.1, 2.7, 3.1, 2.4, 3.3, 2.6, 2.9, 2.2, 3.4, 2.8];
+        let buckets: Vec<InputBucket> = tps
+            .iter()
+            .enumerate()
+            .map(|(i, &tp)| InputBucket {
+                occurred_at: ts(1000 + (i as i64) * 10),
+                duration: Duration::from_secs(10),
+                keypress_count: 2, // CapsLock presses
+                mouse_click_count: 0,
+                mouse_move_count: 65,
+                kinematics: Some(KinematicFeatures {
+                    trajectory_count: 3,
+                    mean_throughput_bps: tp,
+                    throughput_variance: 0.25,
+                    mean_velocity_asymmetry: 0.26 + if i % 2 == 0 { -0.01 } else { 0.01 },
+                    mean_straightness_ratio: 1.04 + if i % 2 == 0 { -0.015 } else { 0.015 },
+                    mean_pre_click_hover_ms: 0.0,
+                    approach_angle_alignment: 0.78,
+                }),
+            })
+            .collect();
+
+        let seg = ActivitySegment {
+            start: ts(1000),
+            end: ts(1100),
+            is_idle: false,
+            context: None,
+            category: ActivityCategory::DeepWork { project: None },
+            buckets,
+        };
+
+        let verdict = FittsKinematicDetector::default()
+            .evaluate(&[seg])
+            .expect("verdict must be produced");
+
+        assert_eq!(verdict.human_confidence, 0.0);
+        assert!(
+            verdict
+                .flags
+                .iter()
+                .any(|f| f.code == "parametric_zero_click_wandering")
+        );
     }
 }

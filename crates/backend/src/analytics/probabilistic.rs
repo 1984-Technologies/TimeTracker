@@ -727,6 +727,9 @@ fn is_hard_bot_flag(code: &str) -> bool {
             | "unnaturally_straight_trajectories"
             | "robotic_pre_click_hover"
             | "periodic_tab_switching"
+            | "sustained_mouse_only_no_keyboard"
+            | "cyclic_replay_pattern"
+            | "parametric_zero_click_wandering"
     )
 }
 
