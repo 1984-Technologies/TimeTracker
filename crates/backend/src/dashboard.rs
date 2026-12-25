@@ -21,6 +21,10 @@ const FLAGGED_CONFIDENCE_THRESHOLD: f64 = 0.8;
 const MIN_SWITCH_RATE_ACTIVE_MS: u64 = 180_000;
 const TEAM_QUERY_CONCURRENCY: usize = 6;
 
+fn role_key(role: &str) -> String {
+    role.to_lowercase()
+}
+
 pub fn normalize_role(raw: Option<&str>) -> Result<Option<String>, BackendError> {
     let Some(value) = raw else {
         return Ok(None);
@@ -479,18 +483,14 @@ impl DashboardService {
         members.sort_by(|a, b| {
             b.active_work_ms
                 .cmp(&a.active_work_ms)
-                .then_with(|| {
-                    a.name
-                        .to_ascii_lowercase()
-                        .cmp(&b.name.to_ascii_lowercase())
-                })
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
                 .then_with(|| a.id.0.cmp(&b.id.0))
         });
 
         let mut role_groups: HashMap<String, (String, Vec<&TeamMemberOverview>)> = HashMap::new();
         for member in &members {
             if let Some(role) = member.role.as_deref() {
-                let key = role.to_ascii_lowercase();
+                let key = role_key(role);
                 role_groups
                     .entry(key)
                     .or_insert_with(|| (role.to_owned(), Vec::new()))
@@ -505,11 +505,7 @@ impl DashboardService {
         roles.sort_by(|a, b| {
             b.total_active_work_ms
                 .cmp(&a.total_active_work_ms)
-                .then_with(|| {
-                    a.role
-                        .to_ascii_lowercase()
-                        .cmp(&b.role.to_ascii_lowercase())
-                })
+                .then_with(|| role_key(&a.role).cmp(&role_key(&b.role)))
         });
 
         let all_refs: Vec<&TeamMemberOverview> = members.iter().collect();
@@ -566,7 +562,7 @@ impl DashboardService {
                 benchmark: None,
             });
         };
-        let role_key = role.to_ascii_lowercase();
+        let role_key_value = role_key(&role);
         let peers: Vec<UserSummary> = self
             ._users
             .list_users()
@@ -576,7 +572,7 @@ impl DashboardService {
                 candidate
                     .role
                     .as_deref()
-                    .is_some_and(|r| r.to_ascii_lowercase() == role_key)
+                    .is_some_and(|r| role_key(r) == role_key_value)
             })
             .collect();
         if peers.len() < 2 {
@@ -969,6 +965,12 @@ mod tests {
         let too_long = "a".repeat(MAX_ROLE_LENGTH + 1);
         assert!(normalize_role(Some(&too_long)).is_err());
         assert!(normalize_role(Some("Backend\nAdmin")).is_err());
+    }
+
+    #[test]
+    fn role_key_uses_unicode_lowercase() {
+        assert_eq!(role_key("Дизайн"), role_key("дизайн"));
+        assert_eq!(role_key("Backend"), role_key("backend"));
     }
 
     #[test]

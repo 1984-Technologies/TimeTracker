@@ -222,6 +222,10 @@ export function UsersPage() {
   }, [roleFilter, roleCounts]);
 
   const summary = overview.data?.summary;
+  const assessedCount =
+    overview.data?.members.filter(
+      (member) => member.overall_human_confidence !== null,
+    ).length ?? 0;
   const effectiveFlaggedOnly = flaggedOnly && (summary ? summary.flagged_members > 0 : true);
 
   const roleBenchmarkMap = useMemo(() => {
@@ -607,8 +611,10 @@ export function UsersPage() {
                 <p className="mt-2 text-2xl font-semibold tracking-tight tabular-nums">
                   {!summary ? (
                     <span className="text-ink">—</span>
+                  ) : assessedCount === 0 ? (
+                    <span className="text-slate-600">Insufficient data</span>
                   ) : summary.flagged_members === 0 ? (
-                    <span className="text-emerald-700">All natural</span>
+                    <span className="text-emerald-700">No flags</span>
                   ) : (
                     <button
                       type="button"
@@ -626,7 +632,7 @@ export function UsersPage() {
                       ? effectiveFlaggedOnly
                         ? "Showing flagged only"
                         : "Click count to filter"
-                      : "No anomalous patterns"}
+                      : `${assessedCount} of ${summary.total_members} assessed`}
                 </p>
               </div>
             </div>

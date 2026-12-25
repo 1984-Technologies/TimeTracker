@@ -340,16 +340,26 @@ export function UserPage() {
         boundary={boundary}
         onBoundaryChange={(value) => {
           saveDayBoundaryPreference(value);
-          if (dayFocus?.start === currentDay.start) {
-            const days = recentWorkDays(new Date(), value);
-            focusDay(days[days.length - 1]);
-          } else if (dayFocus) {
-            focusDay(workDayOnDate(new Date(dayFocus.start), value));
+          const selectedDay = dayFocus?.start === currentDay.start
+            ? recentWorkDays(new Date(), value).at(-1)
+            : dayFocus && workDayOnDate(new Date(dayFocus.start), value);
+          const nextRange = selectedDay ? dayRange(selectedDay) : null;
+
+          if (selectedDay && nextRange) {
+            const start = selectedDay.start;
+            setDayFocus((current) => ({ start, revision: (current?.revision ?? 0) + 1 }));
+            setDraftRange(nextRange);
+            setRange(nextRange);
           }
+
           setSearchParams((previous) => {
             const next = new URLSearchParams(previous);
             if (value === DEFAULT_DAY_BOUNDARY) next.delete("dayStart");
             else next.set("dayStart", value);
+            if (nextRange) {
+              next.set("start", new Date(nextRange.start).toISOString());
+              next.set("end", new Date(nextRange.end).toISOString());
+            }
             return next;
           }, { replace: true });
         }}
